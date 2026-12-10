@@ -21230,9 +21230,16 @@ async function loadWorkspace() {
       (query) => query.order("gift_date", { ascending: false })
     ),
     fetchAll("christmas_recipients"),
-    supabase.from("profiles").select("id, reminder_enabled").eq("id", user.id).single()
+    supabase.from("profiles").select("id, reminder_enabled").eq("id", user.id).maybeSingle()
   ]);
   if (profileResult.error) throw profileResult.error;
+  if (!profileResult.data) {
+    const missing = new Error(
+      "Die Anmeldung in diesem Browser gehört zu einem Konto, das gelöscht wurde."
+    );
+    missing.code = "missing-profile";
+    throw missing;
+  }
   const workspace = assembleWorkspace({
     people,
     occasions,
@@ -21615,6 +21622,10 @@ function append(node, children) {
   }
   return node;
 }
+function replace(node, children) {
+  node.replaceChildren();
+  return append(node, children);
+}
 function button(label, attrs = {}, icon2) {
   return el(
     "button",
@@ -21629,6 +21640,52 @@ function routeLink(path, content, attrs = {}) {
     { href, ...attrs },
     Array.isArray(content) ? content : [content]
   );
+}
+let helpSeq = 0;
+function fieldHelp(label, text) {
+  const tipId = `field-help-${++helpSeq}`;
+  const tip = el(
+    "span",
+    { id: tipId, class: "field-help-tip", role: "tooltip" },
+    [text]
+  );
+  const trigger = button("ⓘ", {
+    class: "field-help-button",
+    "aria-label": `Hinweis zu ${label}`,
+    "aria-describedby": tipId,
+    "aria-expanded": "false"
+  });
+  const wrap = el("span", { class: "field-help" }, [trigger, tip]);
+  function onPointerDown(event) {
+    if (!wrap.isConnected) {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+      return;
+    }
+    if (!wrap.contains(event.target)) setOpen(false);
+  }
+  function onKey(event) {
+    if (event.key === "Escape") setOpen(false);
+  }
+  function setOpen(open) {
+    const wasOpen = wrap.classList.contains("is-open");
+    wrap.classList.toggle("is-open", open);
+    trigger.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open && !wasOpen) {
+      document.addEventListener("pointerdown", onPointerDown);
+      document.addEventListener("keydown", onKey);
+    }
+    if (!open && wasOpen) {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    }
+  }
+  trigger.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setOpen(!wrap.classList.contains("is-open"));
+  });
+  return wrap;
 }
 function loadingLine(text = "Wird geladen …") {
   return el("p", { class: "status-line", role: "status" }, [text]);
@@ -22300,7 +22357,7 @@ function renderHome(outlet, workspace) {
     ]) : null
   };
   const next = model.nextItem;
-  outlet.append(
+  append(outlet, [
     el("div", { class: "page-head" }, [
       el("div", {}, [
         el("h1", {}, [greeting(berlinHour())]),
@@ -22319,7 +22376,7 @@ function renderHome(outlet, workspace) {
       })
     ]) : null,
     ...model.sections.map((key) => blocks[key]).filter(Boolean)
-  );
+  ]);
 }
 function textField(id, label, required, value = "", type = "text", maxLength) {
   const input = el("input", { id, type, value, maxlength: maxLength || null });
@@ -23127,6 +23184,9 @@ function suggestIdeas({
   );
   return ranked.slice(0, limit).map((item2) => item2.entry);
 }
+const DATE_HELP$1 = "Das Datum steht an der Idee und zeigt, wann du sie umsetzen möchtest.";
+const YEAR_HELP$1 = "Die Idee wird in der Weihnachtsplanung dieses Jahres angezeigt.";
+const RESERVE_HELP = "Die Person wird in der Weihnachtsplanung des gewählten Jahres aufgeführt.";
 function labeledInput({
   id,
   label,
@@ -23134,7 +23194,8 @@ function labeledInput({
   type = "text",
   value = "",
   maxLength,
-  hint
+  hint,
+  help
 }) {
   const input = el("input", {
     id,
@@ -23148,7 +23209,12 @@ function labeledInput({
   return {
     input,
     field: el("div", { class: "field" }, [
-      el("label", { for: id }, [required ? `${label} (Pflichtfeld)` : label]),
+      el("div", { class: "label-line" }, [
+        el("label", { for: id }, [
+          required ? `${label} (Pflichtfeld)` : label
+        ]),
+        help ? fieldHelp(label, help) : null
+      ]),
       input,
       fieldError(id),
       hint ? el("p", { class: "field-hint" }, [hint]) : null
@@ -23232,13 +23298,15 @@ function createIdeaForm({
   const planned = labeledInput({
     id: "idea-date",
     label: "Geplantes Datum",
-    type: "date"
+    type: "date",
+    help: DATE_HELP$1
   });
   const year = labeledInput({
     id: "idea-year",
     label: "Weihnachtsjahr",
     type: "number",
-    value: String(nextChristmasYear(today))
+    value: String(nextChristmasYear(today)),
+    help: YEAR_HELP$1
   });
   year.input.min = "2000";
   year.input.max = "2100";
@@ -23253,10 +23321,17 @@ function createIdeaForm({
     { class: "check", for: "idea-christmas" },
     [christmasBox, christmasText]
   );
-  const christmasBoxWrap = el("div", { class: "christmas-extra stack" }, [
-    year.field,
-    christmasLabel
-  ]);
+  const christmasBoxWrap = el(
+    "div",
+    { class: "christmas-extra stack", hidden: true },
+    [
+      year.field,
+      el("div", { class: "check-line" }, [
+        christmasLabel,
+        fieldHelp("Für die Weihnachtsplanung vormerken", RESERVE_HELP)
+      ])
+    ]
+  );
   const fileInput = el("input", {
     id: "idea-images",
     type: "file",
@@ -23475,10 +23550,14 @@ function createIdeaForm({
       title.input.focus();
     },
     focus() {
-      person.select.focus();
+      form.scrollIntoView({ block: "start" });
+      const target = person.select.value ? title.input : person.select;
+      target.focus({ preventScroll: true });
     }
   };
 }
+const DATE_HELP = "Das Datum steht an der Idee und zeigt, wann du sie umsetzen möchtest.";
+const YEAR_HELP = "Die Idee wird in der Weihnachtsplanung dieses Jahres angezeigt.";
 function imageFrame(url, alt) {
   const frame = el("div", { class: "thumb-frame" });
   if (url) frame.append(el("img", { src: url, alt }));
@@ -23613,24 +23692,48 @@ function ideaCard(idea, { people, occasions, urls, showPerson, onChange }) {
     value: idea.link || "",
     maxlength: LIMITS.link
   });
-  const editDate = el("input", { type: "date", value: idea.planned_date || "" });
+  const editDate = el("input", {
+    id: `edit-date-${idea.id}`,
+    type: "date",
+    value: idea.planned_date || ""
+  });
   const editOccasion = el("select");
   for (const item2 of occasions)
     editOccasion.append(el("option", { value: item2.id }, [item2.name]));
   editOccasion.value = idea.occasion_id;
   const editYear = el("input", {
+    id: `edit-year-${idea.id}`,
     type: "number",
     min: "2000",
     max: "2100",
     value: String(idea.target_year || nextChristmasYear(berlinToday()))
   });
+  const yearField = el("div", { class: "field" }, [
+    el("div", { class: "label-line" }, [
+      el("label", { for: editYear.id }, ["Weihnachtsjahr"]),
+      fieldHelp("Weihnachtsjahr", YEAR_HELP)
+    ]),
+    editYear
+  ]);
+  function syncYearField() {
+    const selected = occasions.find((item2) => item2.id === editOccasion.value);
+    yearField.hidden = (selected == null ? void 0 : selected.kind) !== "christmas";
+  }
+  editOccasion.addEventListener("change", syncYearField);
+  syncYearField();
   const editForm = el("form", { class: "stack" }, [
     el("label", { class: "field" }, ["Titel (Pflichtfeld)", editTitle]),
     el("label", { class: "field" }, ["Anlass (Pflichtfeld)", editOccasion]),
     el("label", { class: "field" }, ["Notiz", editNote]),
     el("label", { class: "field" }, ["Link", editLink]),
-    el("label", { class: "field" }, ["Geplantes Datum", editDate]),
-    el("label", { class: "field" }, ["Weihnachtsjahr", editYear]),
+    el("div", { class: "field" }, [
+      el("div", { class: "label-line" }, [
+        el("label", { for: editDate.id }, ["Geplantes Datum"]),
+        fieldHelp("Geplantes Datum", DATE_HELP)
+      ]),
+      editDate
+    ]),
+    yearField,
     el("button", { class: "btn btn-secondary", type: "submit" }, [
       "Änderungen speichern"
     ])
@@ -23659,7 +23762,7 @@ function ideaCard(idea, { people, occasions, urls, showPerson, onChange }) {
       })
     );
   });
-  card.append(
+  append(card, [
     el("header", { class: "idea-head" }, [
       el("div", {}, [
         el("h3", { class: "idea-title" }, [idea.title]),
@@ -23740,7 +23843,7 @@ function ideaCard(idea, { people, occasions, urls, showPerson, onChange }) {
       })
     ]),
     el("details", {}, [el("summary", {}, ["Angaben bearbeiten"]), editForm])
-  );
+  ]);
   return card;
 }
 function openShareDialog({ people, ideas, presetPersonId }) {
@@ -23888,6 +23991,24 @@ function openShareDialog({ people, ideas, presetPersonId }) {
   dialog.showModal();
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
 }
+function birthdayFacts(person, today) {
+  if (!person.birth_date) {
+    return el("p", { class: "meta" }, ["Kein Geburtstag hinterlegt"]);
+  }
+  const next = nextBirthday(person.birth_date, today);
+  return el("dl", { class: "fact-grid" }, [
+    el("div", {}, [
+      el("dt", {}, ["Geburtstag"]),
+      el("dd", {}, [formatDate(person.birth_date)])
+    ]),
+    el("div", {}, [
+      el("dt", {}, ["Nächster Geburtstag"]),
+      el("dd", {}, [
+        `${formatDate(next.iso)} · ${relativeDay(next.iso, today.iso)}`
+      ])
+    ])
+  ]);
+}
 function renderPerson(outlet, initial, personId) {
   let workspace = initial;
   const person = workspace.people.find((item2) => item2.id === personId);
@@ -23902,19 +24023,27 @@ function renderPerson(outlet, initial, personId) {
     return;
   }
   const ideasSlot = el("div", { class: "stack" });
+  const formSlot = el("div", { class: "form-slot" });
   const giftsSlot = el("div", { class: "stack" });
-  const suggestionsSlot = el("div", { class: "stack" });
+  const suggestionsSlot = el("section", { class: "stack person-suggestions" });
   let formApi = null;
-  const header = el("div", { class: "page-head" });
+  const header = el("div", { class: "card person-hero" });
   outlet.append(
     header,
-    el("div", { class: "split" }, [
-      el("section", { class: "stack" }, [
-        el("h2", {}, ["Geschenkideen"]),
-        suggestionsSlot,
-        ideasSlot
+    el("div", { class: "person-board" }, [
+      el("section", { class: "stack person-ideas" }, [
+        el("div", { class: "section-head" }, [
+          el("h2", {}, ["Geschenkideen"]),
+          button("Idee hinzufügen", {
+            class: "btn",
+            onClick: () => formApi == null ? void 0 : formApi.focus()
+          })
+        ]),
+        ideasSlot,
+        formSlot
       ]),
-      el("section", { class: "stack" }, [
+      suggestionsSlot,
+      el("section", { class: "stack person-history" }, [
         el("h2", {}, ["Geschenkhistorie"]),
         giftsSlot
       ])
@@ -23943,37 +24072,53 @@ function renderPerson(outlet, initial, personId) {
         showToast(explain(error));
       }
     });
-    header.replaceChildren(
-      el("div", {}, [
+    replace(header, [
+      el("div", { class: "person-identity" }, [
         el("p", { class: "eyebrow" }, [routeLink("/personen", "Personen")]),
         el("h1", {}, [current.name]),
-        el("p", { class: "meta" }, [birthdayLabel(current, today)]),
+        birthdayFacts(current, today),
+        el("div", { class: "person-mark" }, [
+          el("div", { class: "check-line" }, [
+            el("label", { class: "check" }, [
+              box,
+              el("span", {}, [`Für Weihnachten ${year} vormerken`])
+            ]),
+            fieldHelp(
+              "Für die Weihnachtsplanung vormerken",
+              "Die Person wird in der Weihnachtsplanung dieses Jahres aufgeführt."
+            )
+          ])
+        ]),
         current.interests ? el("p", {}, [current.interests]) : null,
         current.notes ? el("p", { class: "note" }, [current.notes]) : null
       ]),
-      el("div", { class: "row-actions" }, [
-        button("Bearbeiten", {
-          onClick: () => openPersonDialog({
-            person: current,
-            onSubmit: async (values) => {
-              try {
-                await updatePerson(personId, values);
-              } catch (error) {
-                throw new Error(explain(error));
+      el("div", { class: "person-toolbar" }, [
+        el("div", { class: "row-actions" }, [
+          button("Bearbeiten", {
+            class: "btn btn-ghost",
+            onClick: () => openPersonDialog({
+              person: current,
+              onSubmit: async (values) => {
+                try {
+                  await updatePerson(personId, values);
+                } catch (error) {
+                  throw new Error(explain(error));
+                }
+                await reload();
               }
-              await reload();
-            }
+            })
+          }),
+          button("Ideen teilen", {
+            class: "btn btn-ghost",
+            onClick: () => openShareDialog({
+              people: workspace.people,
+              ideas: workspace.ideas,
+              presetPersonId: personId
+            })
           })
-        }),
-        button("Ideen teilen", {
-          onClick: () => openShareDialog({
-            people: workspace.people,
-            ideas: workspace.ideas,
-            presetPersonId: personId
-          })
-        }),
+        ]),
         button("Löschen", {
-          class: "btn btn-danger",
+          class: "btn-danger-quiet",
           onClick: async () => {
             const ok = await confirmDialog({
               title: "Person löschen",
@@ -23990,12 +24135,8 @@ function renderPerson(outlet, initial, personId) {
             }
           }
         })
-      ]),
-      el("label", { class: "check" }, [
-        box,
-        el("span", {}, [`Für Weihnachten ${year} vormerken`])
       ])
-    );
+    ]);
   }
   function paintSuggestions() {
     const current = currentPerson();
@@ -24047,13 +24188,13 @@ function renderPerson(outlet, initial, personId) {
         list.append(el("p", { class: "meta" }, ["Keine weiteren Vorschläge."]));
     }
     select.addEventListener("change", paintList);
-    suggestionsSlot.replaceChildren(
+    replace(suggestionsSlot, [
       el("div", { class: "suggestion-head" }, [
-        el("h3", {}, ["Neue Ideen"]),
+        el("h2", {}, ["Ideenvorschläge"]),
         el("label", { class: "field inline-field" }, ["Vorschläge für", select])
       ]),
       list
-    );
+    ]);
     paintList();
   }
   function paintIdeas() {
@@ -24069,13 +24210,14 @@ function renderPerson(outlet, initial, personId) {
         onChange: reload
       })
     );
-    ideasSlot.replaceChildren(
+    replace(
+      ideasSlot,
       nodes.length ? nodes : emptyState("Noch keine Idee für diese Person.")
     );
   }
   function paintGifts() {
     const gifts = workspace.gifts.filter((gift) => gift.person_id === personId).slice().sort((a, b) => String(b.gift_date).localeCompare(String(a.gift_date)));
-    giftsSlot.replaceChildren(
+    replace(giftsSlot, [
       button("Geschenk eintragen", {
         class: "btn",
         onClick: () => {
@@ -24109,10 +24251,18 @@ function renderPerson(outlet, initial, personId) {
         gifts.map(
           (gift) => {
             var _a, _b;
-            return el("li", { class: "card stack" }, [
+            return el("li", { class: "card stack gift-card" }, [
               el("h3", {}, [gift.title]),
-              el("p", { class: "chip" }, [((_a = gift.occasion) == null ? void 0 : _a.name) || "Anlass"]),
-              el("p", { class: "meta" }, [formatDate(gift.gift_date)]),
+              el("dl", { class: "fact-grid" }, [
+                el("div", {}, [
+                  el("dt", {}, ["Anlass"]),
+                  el("dd", {}, [((_a = gift.occasion) == null ? void 0 : _a.name) || "Kein Anlass"])
+                ]),
+                el("div", {}, [
+                  el("dt", {}, ["Datum"]),
+                  el("dd", {}, [formatDate(gift.gift_date)])
+                ])
+              ]),
               gift.note ? el("p", {}, [gift.note]) : null,
               ((_b = gift.images) == null ? void 0 : _b.length) ? el(
                 "div",
@@ -24126,7 +24276,7 @@ function renderPerson(outlet, initial, personId) {
                 })
               ) : null,
               button("Eintrag löschen", {
-                class: "btn btn-danger",
+                class: "btn-danger-quiet",
                 onClick: async () => {
                   const ok = await confirmDialog({
                     title: "Geschenk löschen",
@@ -24147,10 +24297,9 @@ function renderPerson(outlet, initial, personId) {
           }
         )
       ) : emptyState("Noch kein Geschenk in der Historie.")
-    );
+    ]);
   }
   function mountForm() {
-    const holder = el("div");
     formApi = createIdeaForm({
       people: workspace.people,
       occasions: workspace.occasions,
@@ -24158,8 +24307,7 @@ function renderPerson(outlet, initial, personId) {
       onSaved: reload,
       onPartial: reload
     });
-    holder.append(formApi.element);
-    ideasSlot.before(holder);
+    formSlot.append(formApi.element);
   }
   async function reload() {
     workspace = await loadWorkspace();
@@ -24209,7 +24357,8 @@ function renderIdeas(outlet, initial, { focusForm = false } = {}) {
     if (filters.status)
       ideas = ideas.filter((idea) => idea.procurement_status === filters.status);
     if (!workspace.people.length) {
-      list.replaceChildren(
+      replace(
+        list,
         emptyState(
           "Lege zuerst eine Person an.",
           routeLink("/personen?neu=1", "Erste Person hinzufügen", {
@@ -24219,7 +24368,8 @@ function renderIdeas(outlet, initial, { focusForm = false } = {}) {
       );
       return;
     }
-    list.replaceChildren(
+    replace(
+      list,
       ideas.length ? ideas.map(
         (idea) => ideaCard(idea, {
           people: workspace.people,
@@ -24945,6 +25095,8 @@ async function render() {
       return;
     }
     if (route.name === "more") {
+      await loadWorkspace();
+      if (!alive()) return;
       page.replaceChildren();
       renderMore(page);
       return;
@@ -24965,6 +25117,10 @@ async function render() {
     else if (route.name === "overview") renderOverview(page, workspace);
   } catch (error) {
     if (!alive()) return;
+    if ((error == null ? void 0 : error.code) === "missing-profile") {
+      root.replaceChildren(missingProfileScreen());
+      return;
+    }
     page.replaceChildren(
       errorBanner(
         `${explain(error)} Die eingegebenen Daten bleiben in offenen Formularen erhalten, sofern die Seite nicht neu geladen wurde.`,
@@ -24972,6 +25128,37 @@ async function render() {
       )
     );
   }
+}
+function missingProfileScreen() {
+  const note = el("p", {
+    class: "banner banner-error",
+    role: "alert",
+    hidden: true
+  });
+  const logout = button("Abmelden", {
+    class: "btn",
+    onClick: async () => {
+      note.hidden = true;
+      logout.disabled = true;
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+      } catch (error) {
+        note.hidden = false;
+        note.textContent = explain(error);
+        logout.disabled = false;
+      }
+    }
+  });
+  return el("div", { class: "auth-screen" }, [
+    el("section", { class: "auth-card stack" }, [
+      el("h1", {}, ["Konto nicht mehr vorhanden"]),
+      el("p", {}, [
+        "Die Anmeldung in diesem Browser gehört zu einem Konto, das gelöscht wurde. Melde dich ab, damit du wieder zur Anmeldemaske kommst."
+      ]),
+      note,
+      logout
+    ])
+  ]);
 }
 async function boot() {
   const redirecting = await consumeAuthRedirect();
