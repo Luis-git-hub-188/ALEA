@@ -1,0 +1,1 @@
+-- No sample accounts. Profiles and the fixed occasions are created with each registration.

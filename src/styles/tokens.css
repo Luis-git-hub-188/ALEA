@@ -1,0 +1,50 @@
+:root {
+  --color-bg: #f7f4ee;
+  --color-surface: #fffefa;
+  --color-surface-muted: #f3efe6;
+  --color-primary: #235443;
+  --color-primary-hover: #194032;
+  --color-primary-text: #ffffff;
+  --color-selected: #eaf1eb;
+  --color-accent-bg: #f8e3d3;
+  --color-accent-text: #713a23;
+  --color-text: #212b24;
+  --color-text-muted: #4f5d54;
+  --color-border: #d8e0d7;
+  --color-control: #718276;
+  --color-focus: #236449;
+  --color-success: #1f7a4d;
+  --color-success-bg: #e7f5ee;
+  --color-warning: #8a5a12;
+  --color-warning-bg: #fbf3e4;
+  --color-danger: #8e2f2f;
+  --color-danger-bg: #fbecec;
+  --color-danger-hover: #732525;
+
+  --font-sans: 'DM Sans', 'Segoe UI', sans-serif;
+  --text-xs: 0.8125rem;
+  --text-sm: 0.9375rem;
+  --text-base: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.75rem;
+  --leading: 1.5;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+
+  --shadow-sm: 0 1px 2px rgba(33, 43, 36, 0.06);
+  --focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-focus);
+
+  --sidebar: 240px;
+  --content: 1040px;
+  --tabbar: 64px;
+}
