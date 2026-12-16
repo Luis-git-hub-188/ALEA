@@ -60,7 +60,7 @@ export function relativeDay(iso, todayIso) {
 export function birthdayLabel(person, today) {
   if (!person?.birth_date) return 'Kein Geburtstag hinterlegt'
   const next = nextBirthday(person.birth_date, today)
-  return `Geburtstag ${formatDate(person.birth_date)}, nächster Termin ${formatDate(next.iso)}`
+  return `Geburtstag ${formatDate(person.birth_date)} · nächster ${formatDate(next.iso)}`
 }
 
 export function greeting(hour) {

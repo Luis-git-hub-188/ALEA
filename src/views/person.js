@@ -68,13 +68,11 @@ export function renderPerson(outlet, initial, personId) {
     header,
     el('div', { class: 'person-board' }, [
       el('section', { class: 'stack person-ideas' }, [
-        el('div', { class: 'section-head' }, [
-          el('h2', {}, ['Geschenkideen']),
-          button('Idee hinzufügen', {
-            class: 'btn',
-            onClick: () => formApi?.focus()
-          })
-        ]),
+        el('h2', {}, ['Geschenkideen']),
+        button('Idee hinzufügen', {
+          class: 'btn section-cta',
+          onClick: () => formApi?.focus()
+        }),
         ideasSlot,
         formSlot
       ]),
@@ -266,7 +264,7 @@ export function renderPerson(outlet, initial, personId) {
       .sort((a, b) => String(b.gift_date).localeCompare(String(a.gift_date)))
     replace(giftsSlot, [
       button('Geschenk eintragen', {
-        class: 'btn',
+        class: 'btn section-cta',
         onClick: () =>
           openGiftDialog({
             title: 'Geschenk eintragen',

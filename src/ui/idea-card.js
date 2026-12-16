@@ -73,47 +73,62 @@ export function ideaCard(
     'ul',
     { class: 'task-list' },
     (idea.tasks || []).map((task) =>
-      el('li', {}, [
-        el('span', { class: task.status === 'done' ? 'task-done' : '' }, [
-          task.body,
-          task.due_date ? ` · ${formatDate(task.due_date)}` : ''
+      el('li', { class: 'task-item' }, [
+        el('div', { class: 'task-main' }, [
+          el('p', { class: task.status === 'done' ? 'task-done' : 'task-name' }, [
+            task.body
+          ]),
+          el('p', { class: 'meta' }, [
+            [
+              task.due_date ? `Fällig am ${formatDate(task.due_date)}` : '',
+              statusText(task.status)
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          ])
         ]),
-        el('span', { class: 'status' }, [statusText(task.status)]),
-        button(task.status === 'done' ? 'Wieder öffnen' : 'Erledigen', {
-          onClick: () =>
-            run(() =>
-              updateTask(task.id, {
-                status: task.status === 'done' ? 'open' : 'done'
+        el('div', { class: 'task-actions' }, [
+          button(task.status === 'done' ? 'Wieder öffnen' : 'Erledigen', {
+            class: 'btn btn-secondary',
+            onClick: () =>
+              run(() =>
+                updateTask(task.id, {
+                  status: task.status === 'done' ? 'open' : 'done'
+                })
+              )
+          }),
+          button('Aufgabe löschen', {
+            class: 'btn-danger-quiet',
+            onClick: async () => {
+              const ok = await confirmDialog({
+                title: 'Aufgabe löschen',
+                body: `„${task.body}“ wird gelöscht.`,
+                confirmLabel: 'Aufgabe löschen',
+                danger: true
               })
-            )
-        }),
-        button('Aufgabe löschen', {
-          onClick: async () => {
-            const ok = await confirmDialog({
-              title: 'Aufgabe löschen',
-              body: `„${task.body}“ wird gelöscht.`,
-              confirmLabel: 'Aufgabe löschen',
-              danger: true
-            })
-            if (ok) await run(() => deleteTask(task.id))
-          }
-        })
+              if (ok) await run(() => deleteTask(task.id))
+            }
+          })
+        ])
       ])
     )
   )
 
   const taskText = el('input', {
+    id: `task-body-${idea.id}`,
     type: 'text',
-    maxlength: LIMITS.task,
-    'aria-label': 'Aufgabentext'
+    maxlength: LIMITS.task
   })
   const taskDate = el('input', {
-    type: 'date',
-    'aria-label': 'Termin der Aufgabe'
+    id: `task-date-${idea.id}`,
+    type: 'date'
   })
-  const taskForm = el('form', { class: 'inline-form' }, [
-    taskText,
-    taskDate,
+  const taskForm = el('form', { class: 'task-form stack' }, [
+    el('label', { class: 'field' }, [
+      el('span', {}, ['Neue Aufgabe']),
+      taskText
+    ]),
+    el('label', { class: 'field' }, [el('span', {}, ['Fällig am']), taskDate]),
     el('button', { class: 'btn btn-secondary', type: 'submit' }, [
       'Aufgabe hinzufügen'
     ])
@@ -238,17 +253,38 @@ export function ideaCard(
     )
   })
 
+  const editPanel = el('div', { class: 'idea-edit stack', hidden: true }, [
+    editForm
+  ])
+  const editButton = button('Angaben bearbeiten', {
+    class: 'btn btn-ghost',
+    onClick: () => {
+      const opening = editPanel.hidden
+      editPanel.hidden = !opening
+      editButton.textContent = opening ? 'Angaben schließen' : 'Angaben bearbeiten'
+      if (opening) editTitle.focus()
+    }
+  })
+
   append(card, [
     el('header', { class: 'idea-head' }, [
-      el('div', {}, [
-        el('h3', { class: 'idea-title' }, [idea.title]),
-        showPerson
-          ? el('p', { class: 'meta' }, [idea.person?.name || ''])
+      el('div', { class: 'idea-heading' }, [
+        el('h3', { class: 'idea-title wrap' }, [idea.title]),
+        showPerson && idea.person?.name
+          ? el('p', { class: 'meta' }, [idea.person.name])
           : null
       ]),
-      el('p', { class: 'chip' }, [idea.occasion?.name || 'Anlass'])
+      el('div', { class: 'idea-flags' }, [
+        el('p', { class: 'chip' }, [idea.occasion?.name || 'Anlass']),
+        el(
+          'p',
+          {
+            class: `status-pill status-${idea.procurement_status || 'open'}`
+          },
+          [statusText(idea.procurement_status)]
+        )
+      ])
     ]),
-    el('p', { class: 'status' }, [statusText(idea.procurement_status)]),
     idea.planned_date
       ? el('p', { class: 'meta' }, [
           `Geplant am ${formatDate(idea.planned_date)}`
@@ -270,70 +306,85 @@ export function ideaCard(
           [idea.link]
         )
       : null,
-    images,
-    tasks,
-    taskForm,
-    error,
-    el('div', { class: 'row-actions' }, [
-      button(
-        idea.procurement_status === 'acquired'
-          ? 'Wieder als offen markieren'
-          : 'Als besorgt markieren',
-        {
-          onClick: () =>
-            run(() =>
-              updateIdeaFields(idea.id, {
-                procurement_status:
-                  idea.procurement_status === 'acquired' ? 'open' : 'acquired'
-              })
-            )
-        }
-      ),
-      button('Als Geschenk eintragen', {
-        onClick: () =>
-          openGiftDialog({
-            title: 'Als Geschenk eintragen',
-            people,
-            occasions,
-            preset: {
-              personId: idea.person_id,
-              occasionId: idea.occasion_id,
-              title: idea.title,
-              note: idea.note || '',
-              link: idea.link || '',
-              date: berlinToday().iso
-            },
-            onSubmit: async (values) => {
-              try {
-                await convertIdeaToGift({ ...values, idea_id: idea.id })
-              } catch (caught) {
-                throw new Error(explain(caught))
-              }
-              showToast('Das Geschenk steht in der Historie.')
-              await onChange()
-            }
-          })
-      }),
-      (idea.images || []).length < LIMITS.images
-        ? el('label', { class: 'btn btn-secondary file-btn' }, [
-            'Bild hinzufügen',
-            fileInput
-          ])
-        : null,
-      button('Idee löschen', {
-        class: 'btn btn-danger',
-        onClick: async () => {
-          const ok = await confirmDialog({
-            title: 'Idee löschen',
-            body: `„${idea.title}“ wird mit Aufgaben und Bildern gelöscht.`,
-            confirmLabel: 'Idee löschen',
-            danger: true
-          })
-          if (ok) await run(() => deleteIdea(idea))
-        }
-      })
+    images.childNodes.length ? images : null,
+    el('section', { class: 'idea-section stack' }, [
+      el('h4', {}, ['Aufgaben']),
+      (idea.tasks || []).length
+        ? tasks
+        : el('p', { class: 'meta' }, ['Noch keine Aufgabe.']),
+      taskForm
     ]),
-    el('details', {}, [el('summary', {}, ['Angaben bearbeiten']), editForm])
+    error,
+    el('div', { class: 'idea-actions stack' }, [
+      el('div', { class: 'row-actions' }, [
+        button(
+          idea.procurement_status === 'acquired'
+            ? 'Wieder als offen markieren'
+            : 'Als besorgt markieren',
+          {
+            class: 'btn',
+            onClick: () =>
+              run(() =>
+                updateIdeaFields(idea.id, {
+                  procurement_status:
+                    idea.procurement_status === 'acquired' ? 'open' : 'acquired'
+                })
+              )
+          }
+        ),
+        button('Als verschenkt markieren', {
+          class: 'btn btn-secondary',
+          onClick: () =>
+            openGiftDialog({
+              title: 'Als verschenkt markieren',
+              confirmLabel: 'Als verschenkt markieren',
+              description:
+                'Aus der geplanten Idee wird ein Eintrag in der Geschenkhistorie.',
+              people,
+              occasions,
+              preset: {
+                personId: idea.person_id,
+                occasionId: idea.occasion_id,
+                title: idea.title,
+                note: idea.note || '',
+                link: idea.link || '',
+                date: berlinToday().iso
+              },
+              onSubmit: async (values) => {
+                try {
+                  await convertIdeaToGift({ ...values, idea_id: idea.id })
+                } catch (caught) {
+                  throw new Error(explain(caught))
+                }
+                showToast('Die Idee steht als Geschenk in der Historie.')
+                await onChange()
+              }
+            })
+        })
+      ]),
+      el('div', { class: 'row-actions idea-actions-quiet' }, [
+        (idea.images || []).length < LIMITS.images
+          ? el('label', { class: 'btn btn-ghost file-btn' }, [
+              'Bild hinzufügen',
+              fileInput
+            ])
+          : null,
+        editButton,
+        button('Idee löschen', {
+          class: 'btn-danger-quiet',
+          onClick: async () => {
+            const ok = await confirmDialog({
+              title: 'Idee löschen',
+              body: `„${idea.title}“ wird mit Aufgaben und Bildern gelöscht.`,
+              confirmLabel: 'Idee löschen',
+              danger: true
+            })
+            if (ok) await run(() => deleteIdea(idea))
+          }
+        })
+      ])
+    ]),
+    editPanel
   ])
   return card
 }

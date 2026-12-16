@@ -6,6 +6,7 @@ import {
   deleteOccasion,
   explain,
   loadWorkspace,
+  saveOccasionPeople,
   setChristmasRecipient,
   updateOccasion
 } from '../data/api.js'
@@ -169,6 +170,84 @@ export function renderOccasions(outlet, initial) {
     }
   }
 
+  function assignedIds(occasionId) {
+    return new Set(
+      (workspace.occasionPeople || [])
+        .filter((row) => row.occasion_id === occasionId)
+        .map((row) => row.person_id)
+    )
+  }
+
+  function assignedNames(occasionId) {
+    const names = [...assignedIds(occasionId)]
+      .map(
+        (personId) =>
+          workspace.people.find((person) => person.id === personId)?.name
+      )
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, 'de'))
+    return names.length
+      ? `Zugeordnet: ${names.join(', ')}`
+      : 'Noch keiner Person zugeordnet'
+  }
+
+  function assignPeople(occasion) {
+    const selected = new Set(assignedIds(occasion.id))
+    const dialog = el('dialog', { class: 'modal' })
+    const formError = el('p', {
+      class: 'banner banner-error',
+      hidden: true,
+      role: 'alert'
+    })
+    const boxes = workspace.people.map((person) => {
+      const input = el('input', {
+        type: 'checkbox',
+        checked: selected.has(person.id)
+      })
+      input.addEventListener('change', () => {
+        if (input.checked) selected.add(person.id)
+        else selected.delete(person.id)
+      })
+      return el('label', { class: 'check' }, [
+        input,
+        el('span', {}, [person.name])
+      ])
+    })
+    const form = el('form', { class: 'stack', novalidate: true }, [
+      el('h2', {}, ['Personen zuordnen']),
+      el('p', {}, [
+        `Wähle, für wen „${occasion.name}“ auf der Startseite erscheint. Das geht auch ohne Geschenkidee.`
+      ]),
+      el('p', { class: 'field-hint' }, [
+        'Personen mit einer aktiven Idee zu diesem Anlass bleiben auf der Startseite sichtbar, auch wenn die Zuordnung hier entfernt wird.'
+      ]),
+      workspace.people.length
+        ? el('div', { class: 'stack' }, boxes)
+        : el('p', {}, ['Lege zuerst eine Person an.']),
+      formError,
+      el('div', { class: 'row-actions' }, [
+        button('Abbrechen', { onClick: () => dialog.close() }),
+        el('button', { class: 'btn', type: 'submit' }, ['Zuordnung speichern'])
+      ])
+    ])
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault()
+      try {
+        await saveOccasionPeople(occasion.id, [...selected])
+        dialog.close()
+        showToast('Zuordnung gespeichert.')
+        await reload()
+      } catch (caught) {
+        formError.hidden = false
+        formError.textContent = explain(caught)
+      }
+    })
+    dialog.append(form)
+    document.body.append(dialog)
+    dialog.showModal()
+    dialog.addEventListener('close', () => dialog.remove(), { once: true })
+  }
+
   function paintList() {
     list.replaceChildren(
       ...workspace.occasions.map((occasion) =>
@@ -181,10 +260,16 @@ export function renderOccasions(outlet, initial) {
                 : occasion.occasion_date
                   ? formatDate(occasion.occasion_date)
                   : 'Eigenes Datum'
-            ])
+            ]),
+            occasion.kind === 'custom'
+              ? el('p', { class: 'meta' }, [assignedNames(occasion.id)])
+              : null
           ]),
           occasion.kind === 'custom'
             ? el('div', { class: 'row-actions' }, [
+                button('Personen zuordnen', {
+                  onClick: () => assignPeople(occasion)
+                }),
                 button('Bearbeiten', {
                   onClick: () => editOccasion(occasion)
                 }),

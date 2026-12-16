@@ -1,6 +1,6 @@
 import { berlinToday } from '../lib/dates.js'
-import { birthdayLabel, normalizeText, planningHint } from '../lib/format.js'
-import { activeIdeas } from '../lib/planner.js'
+import { birthdayLabel, formatDate, normalizeText, planningHint } from '../lib/format.js'
+import { activeIdeas, nextPersonTerm } from '../lib/planner.js'
 import {
   createPerson,
   deletePerson,
@@ -88,12 +88,18 @@ export function renderPeople(outlet, initial, { openNew = false } = {}) {
           const count = activeIdeas(workspace.ideas).filter(
             (idea) => idea.person_id === person.id
           ).length
+          const nextTerm = nextPersonTerm(person, workspace, today)
           return el('li', { class: 'card person-row' }, [
             el('div', {}, [
               routeLink(`/personen/${person.id}`, person.name, {
                 class: 'person-name'
               }),
               el('p', { class: 'meta' }, [birthdayLabel(person, today)]),
+              nextTerm
+                ? el('p', { class: 'meta' }, [
+                    `Nächster Termin · ${nextTerm.name} am ${formatDate(nextTerm.date)}`
+                  ])
+                : null,
               el('p', {}, [planningHint(count)])
             ]),
             el('div', { class: 'row-actions' }, [

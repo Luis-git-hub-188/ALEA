@@ -43,7 +43,8 @@ export function assembleWorkspace({
   images,
   tasks,
   gifts,
-  recipients
+  recipients,
+  occasionPeople = []
 }) {
   const peopleById = new Map(people.map((person) => [person.id, person]))
   const occasionsById = new Map(
@@ -71,7 +72,14 @@ export function assembleWorkspace({
     occasion: occasionsById.get(gift.occasion_id) || null,
     images: imagesByIdea.get(gift.source_idea_id) || []
   }))
-  return { people, occasions, ideas: fullIdeas, gifts: fullGifts, recipients }
+  return {
+    people,
+    occasions,
+    ideas: fullIdeas,
+    gifts: fullGifts,
+    recipients,
+    occasionPeople
+  }
 }
 
 export async function signPaths(paths) {
@@ -99,6 +107,7 @@ export async function loadWorkspace() {
     tasks,
     gifts,
     recipients,
+    occasionPeople,
     profileResult
   ] = await Promise.all([
     fetchAll('people', (query) => query.order('name', { ascending: true })),
@@ -116,6 +125,7 @@ export async function loadWorkspace() {
       query.order('gift_date', { ascending: false })
     ),
     fetchAll('christmas_recipients'),
+    fetchAll('occasion_people'),
     supabase
       .from('profiles')
       .select('id, reminder_enabled')
@@ -137,7 +147,8 @@ export async function loadWorkspace() {
     images,
     tasks,
     gifts,
-    recipients
+    recipients,
+    occasionPeople
   })
   const urls = await signPaths(images.map((image) => image.storage_path))
   return { user, profile: profileResult.data, ...workspace, urls }
@@ -419,6 +430,42 @@ export async function deleteGift(id) {
   if (error) throw error
 }
 
+export async function saveOccasionPeople(occasionId, personIds) {
+  const user = await requireUser()
+  const { data: existing, error } = await supabase
+    .from('occasion_people')
+    .select('id, person_id')
+    .eq('occasion_id', occasionId)
+  if (error) throw error
+  const wanted = new Set(personIds)
+  const current = new Map(
+    (existing || []).map((row) => [row.person_id, row.id])
+  )
+  const removeIds = [...current.entries()]
+    .filter(([personId]) => !wanted.has(personId))
+    .map(([, id]) => id)
+  const add = [...wanted].filter((personId) => !current.has(personId))
+  if (removeIds.length) {
+    const { error: deleteError } = await supabase
+      .from('occasion_people')
+      .delete()
+      .in('id', removeIds)
+    if (deleteError) throw deleteError
+  }
+  if (add.length) {
+    const { error: insertError } = await supabase
+      .from('occasion_people')
+      .insert(
+        add.map((personId) => ({
+          account_id: user.id,
+          occasion_id: occasionId,
+          person_id: personId
+        }))
+      )
+    if (insertError) throw insertError
+  }
+}
+
 export async function setChristmasRecipient(personId, year, marked) {
   const user = await requireUser()
   if (marked) {
@@ -490,7 +537,7 @@ async function sha256Hex(value) {
     .join('')
 }
 
-export async function createShare(ideaIds) {
+export async function createShare(ideas) {
   const user = await requireUser()
   const tokenBytes = new Uint8Array(32)
   crypto.getRandomValues(tokenBytes)
@@ -505,11 +552,11 @@ export async function createShare(ideaIds) {
     .select('id, expires_at, created_at')
     .single()
   if (error) throw error
-  const rows = ideaIds.map((ideaId) => ({
+  const rows = ideas.map((idea) => ({
     account_id: user.id,
     share_id: share.id,
-    idea_id: ideaId,
-    person_id: ideaId
+    idea_id: idea.id,
+    person_id: idea.person_id
   }))
   const { error: itemError } = await supabase.from('share_items').insert(rows)
   if (itemError) {
@@ -550,43 +597,54 @@ export async function deleteAccount(confirmation) {
   await supabase.auth.signOut({ scope: 'local' })
 }
 
+const SHARE_UNAVAILABLE = 'Dieser Freigabelink ist nicht verfügbar'
+const SHARE_LOAD_ERROR = 'Die Freigabe konnte nicht geladen werden.'
+
+function publicFunctionHeaders(extra = {}) {
+  const key = supabaseKey()
+  const headers = { apikey: key, ...extra }
+  // Older anon keys are JWTs. Publishable keys are not and stay in apikey only.
+  if (key.split('.').length === 3) headers.Authorization = `Bearer ${key}`
+  return headers
+}
+
 export async function resolveShare(token) {
-  const response = await fetch(`${supabaseUrl()}/functions/v1/share-resolve`, {
-    method: 'POST',
-    cache: 'no-store',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: supabaseKey(),
-      Authorization: `Bearer ${supabaseKey()}`
-    },
-    body: JSON.stringify({ token })
-  })
+  let response
+  try {
+    response = await fetch(`${supabaseUrl()}/functions/v1/share-resolve`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: publicFunctionHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ token })
+    })
+  } catch {
+    throw new Error(SHARE_LOAD_ERROR)
+  }
   const payload = await response.json().catch(() => ({}))
-  if (response.status === 404) {
-    const unavailable = new Error('Dieser Freigabelink ist nicht verfügbar')
+  const message = String(payload.error || payload.message || '')
+  if (response.status === 404 && /nicht verfügbar/i.test(message)) {
+    const unavailable = new Error(SHARE_UNAVAILABLE)
     unavailable.code = 'share-unavailable'
     throw unavailable
   }
-  if (!response.ok)
-    throw new Error(
-      payload.error || 'Die Freigabe konnte nicht geladen werden.'
-    )
+  if (!response.ok) throw new Error(SHARE_LOAD_ERROR)
   return payload
 }
 
 export async function fetchSharedImage(token, imageId) {
-  const url = new URL(`${supabaseUrl()}/functions/v1/share-image`)
-  url.searchParams.set('token', token)
-  url.searchParams.set('image', imageId)
-  const response = await fetch(url, {
-    cache: 'no-store',
-    headers: {
-      apikey: supabaseKey(),
-      Authorization: `Bearer ${supabaseKey()}`
-    }
-  })
-  if (!response.ok) return null
-  return URL.createObjectURL(await response.blob())
+  try {
+    const url = new URL(`${supabaseUrl()}/functions/v1/share-image`)
+    url.searchParams.set('token', token)
+    url.searchParams.set('image', imageId)
+    const response = await fetch(url, {
+      cache: 'no-store',
+      headers: publicFunctionHeaders()
+    })
+    if (!response.ok) return null
+    return URL.createObjectURL(await response.blob())
+  } catch {
+    return null
+  }
 }
 
 export function explain(error) {

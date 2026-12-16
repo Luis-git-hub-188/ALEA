@@ -9,7 +9,7 @@ import {
 } from '../src/lib/dates.js'
 import { normalizeText } from '../src/lib/format.js'
 import { suggestIdeas } from '../src/lib/catalog.js'
-import { buildHomeModel } from '../src/lib/planner.js'
+import { buildHomeModel, nextPersonTerm } from '../src/lib/planner.js'
 
 const day = (iso) => {
   const [year, month, dayOfMonth] = iso.split('-').map(Number)
@@ -91,5 +91,158 @@ const home = buildHomeModel(
 )
 assert.equal(home.sections[0], 'birthdays')
 assert.equal(home.christmas.year, 2026)
+assert.equal(home.birthdays[0].ideas.length, 0)
+
+const taufe = { id: 'taufe', kind: 'custom', name: 'Taufe', occasion_date: '2026-12-20' }
+const birthday = { id: 'geb', kind: 'birthday', name: 'Geburtstag' }
+const ada = { id: 'ada', name: 'Testperson', birth_date: '1990-12-28' }
+const taufeIdea = {
+  id: 'idea-taufe',
+  person_id: 'ada',
+  occasion_id: 'taufe',
+  occasion: taufe,
+  title: 'Kette',
+  archived_at: null,
+  tasks: []
+}
+const withIdea = buildHomeModel(
+  {
+    people: [ada],
+    ideas: [taufeIdea],
+    gifts: [],
+    recipients: [],
+    occasions: [birthday, taufe],
+    occasionPeople: []
+  },
+  day('2026-12-01')
+)
+assert.equal(withIdea.birthdays[0].ideas.length, 0)
+assert.equal(withIdea.customOccasions.length, 1)
+assert.equal(withIdea.customOccasions[0].rows.length, 1)
+assert.equal(withIdea.customOccasions[0].rows[0].summary, 'Kette')
+assert.equal(withIdea.nextItem.title, 'Taufe')
+
+const manualOnly = buildHomeModel(
+  {
+    people: [ada],
+    ideas: [],
+    gifts: [],
+    recipients: [],
+    occasions: [birthday, { ...taufe, occasion_date: null }],
+    occasionPeople: [{ occasion_id: 'taufe', person_id: 'ada' }]
+  },
+  day('2026-12-01')
+)
+assert.equal(manualOnly.customOccasions[0].rows[0].summary, 'Noch keine Geschenkidee')
+assert.notEqual(manualOnly.nextItem?.title, 'Taufe')
+
+const both = buildHomeModel(
+  {
+    people: [ada],
+    ideas: [taufeIdea, { ...taufeIdea, id: 'idea-2', title: 'Buch' }],
+    gifts: [],
+    recipients: [],
+    occasions: [birthday, taufe],
+    occasionPeople: [{ occasion_id: 'taufe', person_id: 'ada' }]
+  },
+  day('2026-12-01')
+)
+assert.equal(both.customOccasions[0].rows.length, 1)
+assert.equal(both.customOccasions[0].rows[0].summary, 'Kette · Buch')
+
+const unassigned = buildHomeModel(
+  {
+    people: [ada],
+    ideas: [],
+    gifts: [],
+    recipients: [],
+    occasions: [taufe],
+    occasionPeople: []
+  },
+  day('2026-12-01')
+)
+assert.equal(unassigned.customOccasions.length, 0)
+
+const past = buildHomeModel(
+  {
+    people: [ada],
+    ideas: [],
+    gifts: [],
+    recipients: [],
+    occasions: [{ ...taufe, occasion_date: '2026-01-02' }],
+    occasionPeople: [{ occasion_id: 'taufe', person_id: 'ada' }]
+  },
+  day('2026-12-01')
+)
+assert.equal(past.customOccasions.length, 1)
+assert.notEqual(past.nextItem?.kind, 'occasion')
+
+const onDec16 = day('2026-12-16')
+const testPerson = {
+  id: 'test',
+  name: 'Testperson',
+  birth_date: '1990-12-26'
+}
+const withChristmas = nextPersonTerm(
+  testPerson,
+  {
+    ideas: [],
+    recipients: [{ person_id: 'test', year: 2026 }],
+    occasions: [],
+    occasionPeople: []
+  },
+  onDec16
+)
+assert.deepEqual(withChristmas, { name: 'Weihnachten', date: '2026-12-24' })
+
+const withoutChristmas = nextPersonTerm(
+  testPerson,
+  {
+    ideas: [],
+    recipients: [],
+    occasions: [],
+    occasionPeople: []
+  },
+  onDec16
+)
+assert.deepEqual(withoutChristmas, { name: 'Geburtstag', date: '2026-12-26' })
+
+const noBirthday = nextPersonTerm(
+  { id: 'test', name: 'Testperson', birth_date: null },
+  {
+    ideas: [],
+    recipients: [],
+    occasions: [
+      { id: 'taufe', kind: 'custom', name: 'Taufe', occasion_date: '2026-12-20' }
+    ],
+    occasionPeople: [{ occasion_id: 'taufe', person_id: 'test' }]
+  },
+  onDec16
+)
+assert.deepEqual(noBirthday, { name: 'Taufe', date: '2026-12-20' })
+
+const skipsPastAndUndated = nextPersonTerm(
+  testPerson,
+  {
+    ideas: [
+      {
+        person_id: 'test',
+        occasion_id: 'alt',
+        archived_at: null
+      }
+    ],
+    recipients: [{ person_id: 'test', year: 2025 }],
+    occasions: [
+      { id: 'alt', kind: 'custom', name: 'Alt', occasion_date: '2026-01-02' },
+      { id: 'ohne', kind: 'custom', name: 'Ohne Datum', occasion_date: null }
+    ],
+    occasionPeople: [{ occasion_id: 'ohne', person_id: 'test' }]
+  },
+  onDec16
+)
+assert.deepEqual(skipsPastAndUndated, {
+  name: 'Geburtstag',
+  date: '2026-12-26'
+})
 
 console.log('self-check ok')

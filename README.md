@@ -81,8 +81,8 @@ Secrets setzen, ohne sie ins Frontend zu legen:
 
 ```bash
 npx supabase secrets set CRON_SECRET=ein-langer-zufallswert BREVO_API_KEY=... BREVO_SENDER_EMAIL=abgesendete@adresse.example
-npx supabase functions deploy share-resolve
-npx supabase functions deploy share-image
+npx supabase functions deploy share-resolve --no-verify-jwt
+npx supabase functions deploy share-image --no-verify-jwt
 npx supabase functions deploy delete-account
 npx supabase functions deploy send-reminders
 ```
@@ -105,6 +105,6 @@ Erinnerungen sind im Konto standardmäßig aus. Sie gelten nur für bestätigte 
 
 - Feste Anlässe sind Geburtstag und Weihnachten. Eigene Anlässe lassen sich nur löschen, wenn Einträge vorher umgehängt wurden.
 - Ideen können bis zu drei JPEG-, PNG- oder WebP-Bilder mit höchstens 5 MB haben. Der Bucket erzwingt Typ und Größe.
-- „Als Geschenk eintragen“ erzeugt je Idee höchstens einen Historieneintrag.
+- „Als verschenkt markieren“ erzeugt je Idee höchstens einen Historieneintrag. Der Button „Geschenk eintragen“ erfasst ein Geschenk ohne Idee.
 - Freigabelinks gelten sieben Tage. Gespeichert wird nur der SHA-256-Hash eines 32-Byte-Tokens.
 - Vorschläge kommen aus dem lokalen Katalog in `src/data/catalog-data.js`.
