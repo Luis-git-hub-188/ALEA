@@ -120,9 +120,16 @@ export async function loadWorkspace() {
       .from('profiles')
       .select('id, reminder_enabled')
       .eq('id', user.id)
-      .single()
+      .maybeSingle()
   ])
   if (profileResult.error) throw profileResult.error
+  if (!profileResult.data) {
+    const missing = new Error(
+      'Die Anmeldung in diesem Browser gehört zu einem Konto, das gelöscht wurde.'
+    )
+    missing.code = 'missing-profile'
+    throw missing
+  }
   const workspace = assembleWorkspace({
     people,
     occasions,

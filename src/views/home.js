@@ -1,7 +1,7 @@
 import { berlinHour, berlinToday } from '../lib/dates.js'
 import { greeting, planningHint, relativeDay } from '../lib/format.js'
 import { activeIdeas, buildHomeModel } from '../lib/planner.js'
-import { button, el, routeLink } from '../ui/dom.js'
+import { append, el, routeLink } from '../ui/dom.js'
 import { emptyState } from '../ui/feedback.js'
 
 function taskList(tasks) {
@@ -103,7 +103,7 @@ export function renderHome(outlet, workspace) {
   }
 
   const next = model.nextItem
-  outlet.append(
+  append(outlet, [
     el('div', { class: 'page-head' }, [
       el('div', {}, [
         el('h1', {}, [greeting(berlinHour())]),
@@ -124,5 +124,5 @@ export function renderHome(outlet, workspace) {
         ])
       : null,
     ...model.sections.map((key) => blocks[key]).filter(Boolean)
-  )
+  ])
 }

@@ -9,6 +9,7 @@ import {
   takeFlash
 } from './lib/supabase.js'
 import { explain, listShares, loadWorkspace } from './data/api.js'
+import { button, el } from './ui/dom.js'
 import { errorBanner, loadingLine } from './ui/feedback.js'
 import { renderShell } from './ui/shell.js'
 import { renderAuth } from './views/auth.js'
@@ -98,6 +99,8 @@ async function render() {
       return
     }
     if (route.name === 'more') {
+      await loadWorkspace()
+      if (!alive()) return
       page.replaceChildren()
       renderMore(page)
       return
@@ -118,6 +121,10 @@ async function render() {
     else if (route.name === 'overview') renderOverview(page, workspace)
   } catch (error) {
     if (!alive()) return
+    if (error?.code === 'missing-profile') {
+      root.replaceChildren(missingProfileScreen())
+      return
+    }
     page.replaceChildren(
       errorBanner(
         `${explain(error)} Die eingegebenen Daten bleiben in offenen Formularen erhalten, sofern die Seite nicht neu geladen wurde.`,
@@ -125,6 +132,38 @@ async function render() {
       )
     )
   }
+}
+
+function missingProfileScreen() {
+  const note = el('p', {
+    class: 'banner banner-error',
+    role: 'alert',
+    hidden: true
+  })
+  const logout = button('Abmelden', {
+    class: 'btn',
+    onClick: async () => {
+      note.hidden = true
+      logout.disabled = true
+      try {
+        await supabase.auth.signOut({ scope: 'local' })
+      } catch (error) {
+        note.hidden = false
+        note.textContent = explain(error)
+        logout.disabled = false
+      }
+    }
+  })
+  return el('div', { class: 'auth-screen' }, [
+    el('section', { class: 'auth-card stack' }, [
+      el('h1', {}, ['Konto nicht mehr vorhanden']),
+      el('p', {}, [
+        'Die Anmeldung in diesem Browser gehört zu einem Konto, das gelöscht wurde. Melde dich ab, damit du wieder zur Anmeldemaske kommst.'
+      ]),
+      note,
+      logout
+    ])
+  ])
 }
 
 async function boot() {

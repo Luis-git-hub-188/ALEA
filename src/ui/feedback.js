@@ -1,5 +1,58 @@
 import { button, el } from './dom.js'
 
+let helpSeq = 0
+
+export function fieldHelp(label, text) {
+  const tipId = `field-help-${++helpSeq}`
+  const tip = el(
+    'span',
+    { id: tipId, class: 'field-help-tip', role: 'tooltip' },
+    [text]
+  )
+  const trigger = button('ⓘ', {
+    class: 'field-help-button',
+    'aria-label': `Hinweis zu ${label}`,
+    'aria-describedby': tipId,
+    'aria-expanded': 'false'
+  })
+  const wrap = el('span', { class: 'field-help' }, [trigger, tip])
+
+  function onPointerDown(event) {
+    if (!wrap.isConnected) {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKey)
+      return
+    }
+    if (!wrap.contains(event.target)) setOpen(false)
+  }
+
+  function onKey(event) {
+    if (event.key === 'Escape') setOpen(false)
+  }
+
+  function setOpen(open) {
+    const wasOpen = wrap.classList.contains('is-open')
+    wrap.classList.toggle('is-open', open)
+    trigger.setAttribute('aria-expanded', open ? 'true' : 'false')
+    if (open && !wasOpen) {
+      document.addEventListener('pointerdown', onPointerDown)
+      document.addEventListener('keydown', onKey)
+    }
+    if (!open && wasOpen) {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }
+
+  trigger.addEventListener('click', (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setOpen(!wrap.classList.contains('is-open'))
+  })
+
+  return wrap
+}
+
 export function loadingLine(text = 'Wird geladen …') {
   return el('p', { class: 'status-line', role: 'status' }, [text])
 }

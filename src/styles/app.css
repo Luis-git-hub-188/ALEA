@@ -4,6 +4,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   color-scheme: light;
 }
@@ -146,6 +150,7 @@ a:hover {
 }
 
 .page-head,
+.section-head,
 .idea-head,
 .suggestion-head,
 .person-row,
@@ -220,6 +225,64 @@ label.field {
   min-width: 12rem;
 }
 
+.label-line,
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.check-line .check {
+  flex: 1 1 auto;
+}
+
+.field-help {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+
+.field-help:hover,
+.field-help:focus-within,
+.field-help.is-open {
+  z-index: 8;
+}
+
+.field-help-tip {
+  display: none;
+  position: absolute;
+  z-index: 8;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  width: min(18rem, 70vw);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-text);
+  color: var(--color-bg);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: var(--leading);
+  box-shadow: var(--shadow-sm);
+  text-align: left;
+}
+
+.field-help-button:focus-visible + .field-help-tip,
+.field-help.is-open .field-help-tip {
+  display: block;
+}
+
+.check-line .field-help-tip,
+.person-mark .field-help-tip {
+  left: auto;
+  right: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .field-help:hover .field-help-tip {
+    display: block;
+  }
+}
+
 input,
 select,
 textarea {
@@ -281,6 +344,52 @@ button:not(.btn):hover {
 
 .btn-danger:hover {
   background: var(--color-danger-hover);
+}
+
+.btn.btn-ghost {
+  background: transparent;
+  color: var(--color-primary);
+  border-color: var(--color-border);
+}
+
+.btn.btn-ghost:hover {
+  background: var(--color-selected);
+  color: var(--color-primary-hover);
+}
+
+button.field-help-button {
+  width: 1.75rem;
+  height: 1.75rem;
+  min-width: 1.75rem;
+  min-height: 1.75rem;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+button.field-help-button:hover {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+
+button.btn-danger-quiet {
+  width: fit-content;
+  justify-self: start;
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-danger);
+  font-size: var(--text-sm);
+}
+
+button.btn-danger-quiet:hover {
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
 }
 
 .row-actions {
@@ -397,6 +506,82 @@ button:not(.btn):hover {
 .suggestion-list {
   display: grid;
   gap: var(--space-3);
+}
+
+.person-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.person-identity,
+.person-toolbar {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.person-toolbar {
+  justify-items: end;
+  align-content: start;
+}
+
+.person-mark {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-accent-bg);
+}
+
+.fact-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.fact-grid div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fact-grid dt {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.fact-grid dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.person-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(16rem, 0.85fr);
+  grid-template-areas:
+    'ideas history'
+    'suggestions history';
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.person-ideas {
+  grid-area: ideas;
+}
+
+.person-suggestions {
+  grid-area: suggestions;
+}
+
+.person-history {
+  grid-area: history;
+}
+
+.form-card {
+  scroll-margin-top: 72px;
 }
 
 .note {
@@ -558,12 +743,34 @@ summary {
   .split,
   .filters,
   .page-head,
+  .section-head,
   .person-row,
   .occasion-row,
   .idea-head,
-  .suggestion-head {
+  .suggestion-head,
+  .person-hero,
+  .person-board,
+  .fact-grid {
     grid-template-columns: 1fr;
     display: grid;
+  }
+
+  .person-board {
+    grid-template-areas:
+      'ideas'
+      'suggestions'
+      'history';
+  }
+
+  .person-toolbar {
+    justify-items: start;
+  }
+
+  button.field-help-button {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .thumb-row {

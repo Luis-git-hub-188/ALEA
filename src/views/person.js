@@ -1,5 +1,5 @@
-import { berlinToday, nextChristmasYear } from '../lib/dates.js'
-import { birthdayLabel, formatDate } from '../lib/format.js'
+import { berlinToday, nextBirthday, nextChristmasYear } from '../lib/dates.js'
+import { formatDate, relativeDay } from '../lib/format.js'
 import { suggestIdeas } from '../lib/catalog.js'
 import { activeIdeas } from '../lib/planner.js'
 import {
@@ -12,12 +12,36 @@ import {
   updatePerson
 } from '../data/api.js'
 import { navigate } from '../lib/router.js'
-import { button, el, routeLink } from '../ui/dom.js'
-import { confirmDialog, emptyState, showToast } from '../ui/feedback.js'
+import { button, el, replace, routeLink } from '../ui/dom.js'
+import {
+  confirmDialog,
+  emptyState,
+  fieldHelp,
+  showToast
+} from '../ui/feedback.js'
 import { openGiftDialog, openPersonDialog } from '../ui/dialogs.js'
 import { createIdeaForm } from '../ui/idea-form.js'
 import { ideaCard } from '../ui/idea-card.js'
 import { openShareDialog } from '../ui/share-dialog.js'
+
+function birthdayFacts(person, today) {
+  if (!person.birth_date) {
+    return el('p', { class: 'meta' }, ['Kein Geburtstag hinterlegt'])
+  }
+  const next = nextBirthday(person.birth_date, today)
+  return el('dl', { class: 'fact-grid' }, [
+    el('div', {}, [
+      el('dt', {}, ['Geburtstag']),
+      el('dd', {}, [formatDate(person.birth_date)])
+    ]),
+    el('div', {}, [
+      el('dt', {}, ['Nächster Geburtstag']),
+      el('dd', {}, [
+        `${formatDate(next.iso)} · ${relativeDay(next.iso, today.iso)}`
+      ])
+    ])
+  ])
+}
 
 export function renderPerson(outlet, initial, personId) {
   let workspace = initial
@@ -34,20 +58,28 @@ export function renderPerson(outlet, initial, personId) {
   }
 
   const ideasSlot = el('div', { class: 'stack' })
+  const formSlot = el('div', { class: 'form-slot' })
   const giftsSlot = el('div', { class: 'stack' })
-  const suggestionsSlot = el('div', { class: 'stack' })
+  const suggestionsSlot = el('section', { class: 'stack person-suggestions' })
   let formApi = null
 
-  const header = el('div', { class: 'page-head' })
+  const header = el('div', { class: 'card person-hero' })
   outlet.append(
     header,
-    el('div', { class: 'split' }, [
-      el('section', { class: 'stack' }, [
-        el('h2', {}, ['Geschenkideen']),
-        suggestionsSlot,
-        ideasSlot
+    el('div', { class: 'person-board' }, [
+      el('section', { class: 'stack person-ideas' }, [
+        el('div', { class: 'section-head' }, [
+          el('h2', {}, ['Geschenkideen']),
+          button('Idee hinzufügen', {
+            class: 'btn',
+            onClick: () => formApi?.focus()
+          })
+        ]),
+        ideasSlot,
+        formSlot
       ]),
-      el('section', { class: 'stack' }, [
+      suggestionsSlot,
+      el('section', { class: 'stack person-history' }, [
         el('h2', {}, ['Geschenkhistorie']),
         giftsSlot
       ])
@@ -78,39 +110,55 @@ export function renderPerson(outlet, initial, personId) {
         showToast(explain(error))
       }
     })
-    header.replaceChildren(
-      el('div', {}, [
+    replace(header, [
+      el('div', { class: 'person-identity' }, [
         el('p', { class: 'eyebrow' }, [routeLink('/personen', 'Personen')]),
         el('h1', {}, [current.name]),
-        el('p', { class: 'meta' }, [birthdayLabel(current, today)]),
+        birthdayFacts(current, today),
+        el('div', { class: 'person-mark' }, [
+          el('div', { class: 'check-line' }, [
+            el('label', { class: 'check' }, [
+              box,
+              el('span', {}, [`Für Weihnachten ${year} vormerken`])
+            ]),
+            fieldHelp(
+              'Für die Weihnachtsplanung vormerken',
+              'Die Person wird in der Weihnachtsplanung dieses Jahres aufgeführt.'
+            )
+          ])
+        ]),
         current.interests ? el('p', {}, [current.interests]) : null,
         current.notes ? el('p', { class: 'note' }, [current.notes]) : null
       ]),
-      el('div', { class: 'row-actions' }, [
-        button('Bearbeiten', {
-          onClick: () =>
-            openPersonDialog({
-              person: current,
-              onSubmit: async (values) => {
-                try {
-                  await updatePerson(personId, values)
-                } catch (error) {
-                  throw new Error(explain(error))
+      el('div', { class: 'person-toolbar' }, [
+        el('div', { class: 'row-actions' }, [
+          button('Bearbeiten', {
+            class: 'btn btn-ghost',
+            onClick: () =>
+              openPersonDialog({
+                person: current,
+                onSubmit: async (values) => {
+                  try {
+                    await updatePerson(personId, values)
+                  } catch (error) {
+                    throw new Error(explain(error))
+                  }
+                  await reload()
                 }
-                await reload()
-              }
-            })
-        }),
-        button('Ideen teilen', {
-          onClick: () =>
-            openShareDialog({
-              people: workspace.people,
-              ideas: workspace.ideas,
-              presetPersonId: personId
-            })
-        }),
+              })
+          }),
+          button('Ideen teilen', {
+            class: 'btn btn-ghost',
+            onClick: () =>
+              openShareDialog({
+                people: workspace.people,
+                ideas: workspace.ideas,
+                presetPersonId: personId
+              })
+          })
+        ]),
         button('Löschen', {
-          class: 'btn btn-danger',
+          class: 'btn-danger-quiet',
           onClick: async () => {
             const ok = await confirmDialog({
               title: 'Person löschen',
@@ -127,12 +175,8 @@ export function renderPerson(outlet, initial, personId) {
             }
           }
         })
-      ]),
-      el('label', { class: 'check' }, [
-        box,
-        el('span', {}, [`Für Weihnachten ${year} vormerken`])
       ])
-    )
+    ])
   }
 
   function paintSuggestions() {
@@ -186,13 +230,13 @@ export function renderPerson(outlet, initial, personId) {
         list.append(el('p', { class: 'meta' }, ['Keine weiteren Vorschläge.']))
     }
     select.addEventListener('change', paintList)
-    suggestionsSlot.replaceChildren(
+    replace(suggestionsSlot, [
       el('div', { class: 'suggestion-head' }, [
-        el('h3', {}, ['Neue Ideen']),
+        el('h2', {}, ['Ideenvorschläge']),
         el('label', { class: 'field inline-field' }, ['Vorschläge für', select])
       ]),
       list
-    )
+    ])
     paintList()
   }
 
@@ -209,7 +253,8 @@ export function renderPerson(outlet, initial, personId) {
         onChange: reload
       })
     )
-    ideasSlot.replaceChildren(
+    replace(
+      ideasSlot,
       nodes.length ? nodes : emptyState('Noch keine Idee für diese Person.')
     )
   }
@@ -219,7 +264,7 @@ export function renderPerson(outlet, initial, personId) {
       .filter((gift) => gift.person_id === personId)
       .slice()
       .sort((a, b) => String(b.gift_date).localeCompare(String(a.gift_date)))
-    giftsSlot.replaceChildren(
+    replace(giftsSlot, [
       button('Geschenk eintragen', {
         class: 'btn',
         onClick: () =>
@@ -250,10 +295,18 @@ export function renderPerson(outlet, initial, personId) {
             'ul',
             { class: 'stack card-list' },
             gifts.map((gift) =>
-              el('li', { class: 'card stack' }, [
+              el('li', { class: 'card stack gift-card' }, [
                 el('h3', {}, [gift.title]),
-                el('p', { class: 'chip' }, [gift.occasion?.name || 'Anlass']),
-                el('p', { class: 'meta' }, [formatDate(gift.gift_date)]),
+                el('dl', { class: 'fact-grid' }, [
+                  el('div', {}, [
+                    el('dt', {}, ['Anlass']),
+                    el('dd', {}, [gift.occasion?.name || 'Kein Anlass'])
+                  ]),
+                  el('div', {}, [
+                    el('dt', {}, ['Datum']),
+                    el('dd', {}, [formatDate(gift.gift_date)])
+                  ])
+                ]),
                 gift.note ? el('p', {}, [gift.note]) : null,
                 gift.images?.length
                   ? el(
@@ -269,7 +322,7 @@ export function renderPerson(outlet, initial, personId) {
                     )
                   : null,
                 button('Eintrag löschen', {
-                  class: 'btn btn-danger',
+                  class: 'btn-danger-quiet',
                   onClick: async () => {
                     const ok = await confirmDialog({
                       title: 'Geschenk löschen',
@@ -290,11 +343,10 @@ export function renderPerson(outlet, initial, personId) {
             )
           )
         : emptyState('Noch kein Geschenk in der Historie.')
-    )
+    ])
   }
 
   function mountForm() {
-    const holder = el('div')
     formApi = createIdeaForm({
       people: workspace.people,
       occasions: workspace.occasions,
@@ -302,8 +354,7 @@ export function renderPerson(outlet, initial, personId) {
       onSaved: reload,
       onPartial: reload
     })
-    holder.append(formApi.element)
-    ideasSlot.before(holder)
+    formSlot.append(formApi.element)
   }
 
   async function reload() {

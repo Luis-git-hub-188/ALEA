@@ -13,8 +13,13 @@ import {
   updateTask,
   uploadIdeaImage
 } from '../data/api.js'
-import { button, el } from './dom.js'
-import { confirmDialog, showToast } from './feedback.js'
+import { append, button, el } from './dom.js'
+import { confirmDialog, fieldHelp, showToast } from './feedback.js'
+
+const DATE_HELP =
+  'Das Datum steht an der Idee und zeigt, wann du sie umsetzen möchtest.'
+const YEAR_HELP =
+  'Die Idee wird in der Weihnachtsplanung dieses Jahres angezeigt.'
 import { openGiftDialog } from './dialogs.js'
 
 function imageFrame(url, alt) {
@@ -161,24 +166,48 @@ export function ideaCard(
     value: idea.link || '',
     maxlength: LIMITS.link
   })
-  const editDate = el('input', { type: 'date', value: idea.planned_date || '' })
+  const editDate = el('input', {
+    id: `edit-date-${idea.id}`,
+    type: 'date',
+    value: idea.planned_date || ''
+  })
   const editOccasion = el('select')
   for (const item of occasions)
     editOccasion.append(el('option', { value: item.id }, [item.name]))
   editOccasion.value = idea.occasion_id
   const editYear = el('input', {
+    id: `edit-year-${idea.id}`,
     type: 'number',
     min: '2000',
     max: '2100',
     value: String(idea.target_year || nextChristmasYear(berlinToday()))
   })
+  const yearField = el('div', { class: 'field' }, [
+    el('div', { class: 'label-line' }, [
+      el('label', { for: editYear.id }, ['Weihnachtsjahr']),
+      fieldHelp('Weihnachtsjahr', YEAR_HELP)
+    ]),
+    editYear
+  ])
+  function syncYearField() {
+    const selected = occasions.find((item) => item.id === editOccasion.value)
+    yearField.hidden = selected?.kind !== 'christmas'
+  }
+  editOccasion.addEventListener('change', syncYearField)
+  syncYearField()
   const editForm = el('form', { class: 'stack' }, [
     el('label', { class: 'field' }, ['Titel (Pflichtfeld)', editTitle]),
     el('label', { class: 'field' }, ['Anlass (Pflichtfeld)', editOccasion]),
     el('label', { class: 'field' }, ['Notiz', editNote]),
     el('label', { class: 'field' }, ['Link', editLink]),
-    el('label', { class: 'field' }, ['Geplantes Datum', editDate]),
-    el('label', { class: 'field' }, ['Weihnachtsjahr', editYear]),
+    el('div', { class: 'field' }, [
+      el('div', { class: 'label-line' }, [
+        el('label', { for: editDate.id }, ['Geplantes Datum']),
+        fieldHelp('Geplantes Datum', DATE_HELP)
+      ]),
+      editDate
+    ]),
+    yearField,
     el('button', { class: 'btn btn-secondary', type: 'submit' }, [
       'Änderungen speichern'
     ])
@@ -209,7 +238,7 @@ export function ideaCard(
     )
   })
 
-  card.append(
+  append(card, [
     el('header', { class: 'idea-head' }, [
       el('div', {}, [
         el('h3', { class: 'idea-title' }, [idea.title]),
@@ -305,6 +334,6 @@ export function ideaCard(
       })
     ]),
     el('details', {}, [el('summary', {}, ['Angaben bearbeiten']), editForm])
-  )
+  ])
   return card
 }

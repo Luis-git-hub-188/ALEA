@@ -9,7 +9,14 @@ import {
   uploadIdeaImage
 } from '../data/api.js'
 import { button, el } from './dom.js'
-import { fieldError, setFieldError } from './feedback.js'
+import { fieldError, fieldHelp, setFieldError } from './feedback.js'
+
+const DATE_HELP =
+  'Das Datum steht an der Idee und zeigt, wann du sie umsetzen möchtest.'
+const YEAR_HELP =
+  'Die Idee wird in der Weihnachtsplanung dieses Jahres angezeigt.'
+const RESERVE_HELP =
+  'Die Person wird in der Weihnachtsplanung des gewählten Jahres aufgeführt.'
 
 function labeledInput({
   id,
@@ -18,7 +25,8 @@ function labeledInput({
   type = 'text',
   value = '',
   maxLength,
-  hint
+  hint,
+  help
 }) {
   const input = el('input', {
     id,
@@ -32,7 +40,12 @@ function labeledInput({
   return {
     input,
     field: el('div', { class: 'field' }, [
-      el('label', { for: id }, [required ? `${label} (Pflichtfeld)` : label]),
+      el('div', { class: 'label-line' }, [
+        el('label', { for: id }, [
+          required ? `${label} (Pflichtfeld)` : label
+        ]),
+        help ? fieldHelp(label, help) : null
+      ]),
       input,
       fieldError(id),
       hint ? el('p', { class: 'field-hint' }, [hint]) : null
@@ -118,13 +131,15 @@ export function createIdeaForm({
   const planned = labeledInput({
     id: 'idea-date',
     label: 'Geplantes Datum',
-    type: 'date'
+    type: 'date',
+    help: DATE_HELP
   })
   const year = labeledInput({
     id: 'idea-year',
     label: 'Weihnachtsjahr',
     type: 'number',
-    value: String(nextChristmasYear(today))
+    value: String(nextChristmasYear(today)),
+    help: YEAR_HELP
   })
   year.input.min = '2000'
   year.input.max = '2100'
@@ -139,10 +154,17 @@ export function createIdeaForm({
     { class: 'check', for: 'idea-christmas' },
     [christmasBox, christmasText]
   )
-  const christmasBoxWrap = el('div', { class: 'christmas-extra stack' }, [
-    year.field,
-    christmasLabel
-  ])
+  const christmasBoxWrap = el(
+    'div',
+    { class: 'christmas-extra stack', hidden: true },
+    [
+      year.field,
+      el('div', { class: 'check-line' }, [
+        christmasLabel,
+        fieldHelp('Für die Weihnachtsplanung vormerken', RESERVE_HELP)
+      ])
+    ]
+  )
   const fileInput = el('input', {
     id: 'idea-images',
     type: 'file',
@@ -379,7 +401,9 @@ export function createIdeaForm({
       title.input.focus()
     },
     focus() {
-      person.select.focus()
+      form.scrollIntoView({ block: 'start' })
+      const target = person.select.value ? title.input : person.select
+      target.focus({ preventScroll: true })
     }
   }
 }

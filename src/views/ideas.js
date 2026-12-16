@@ -1,6 +1,6 @@
 import { activeIdeas } from '../lib/planner.js'
 import { loadWorkspace } from '../data/api.js'
-import { button, el, routeLink } from '../ui/dom.js'
+import { button, el, replace, routeLink } from '../ui/dom.js'
 import { emptyState } from '../ui/feedback.js'
 import { createIdeaForm } from '../ui/idea-form.js'
 import { ideaCard } from '../ui/idea-card.js'
@@ -45,7 +45,8 @@ export function renderIdeas(outlet, initial, { focusForm = false } = {}) {
     if (filters.status)
       ideas = ideas.filter((idea) => idea.procurement_status === filters.status)
     if (!workspace.people.length) {
-      list.replaceChildren(
+      replace(
+        list,
         emptyState(
           'Lege zuerst eine Person an.',
           routeLink('/personen?neu=1', 'Erste Person hinzufügen', {
@@ -55,7 +56,8 @@ export function renderIdeas(outlet, initial, { focusForm = false } = {}) {
       )
       return
     }
-    list.replaceChildren(
+    replace(
+      list,
       ideas.length
         ? ideas.map((idea) =>
             ideaCard(idea, {
