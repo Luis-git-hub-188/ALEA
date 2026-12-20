@@ -6,6 +6,7 @@ import {
   revokeShare,
   setReminder
 } from '../data/api.js'
+import { sendTestReminder } from '../data/reminders.js'
 import { setFlash, supabase } from '../lib/supabase.js'
 import { navigate } from '../lib/router.js'
 import { button, el } from '../ui/dom.js'
@@ -31,6 +32,27 @@ export function renderSettings(outlet, { user, profile, shares }, reload) {
       showToast(explain(error))
     }
   })
+  const testMail = button('Testmail an mich senden', {
+    class: 'btn',
+    onClick: async () => {
+      testMail.disabled = true
+      try {
+        const result = await sendTestReminder()
+        showToast(
+          result.sent
+            ? `Testmail an ${result.to} verschickt: ${result.subjects.join(', ')}.`
+            : result.note || 'Es gab nichts zu verschicken.'
+        )
+      } catch (error) {
+        showToast(explain(error))
+      } finally {
+        setTimeout(() => {
+          testMail.disabled = false
+        }, 30000)
+      }
+    }
+  })
+  testMail.disabled = !confirmed
   const confirmation = el('input', {
     id: 'delete-confirmation',
     type: 'email',
@@ -99,6 +121,10 @@ export function renderSettings(outlet, { user, profile, shares }, reload) {
       ]),
       el('p', { class: 'field-hint' }, [
         'Geburtstage am 1. des Monats für den Folgemonat, Weihnachten am 1., 8., 15. und 22. Dezember. Der Versand läuft nur, wenn das Projekt dafür eingerichtet ist.'
+      ]),
+      testMail,
+      el('p', { class: 'field-hint' }, [
+        'Schickt die Geburtstagsmail für den nächsten Monat und den aktuellen Weihnachtsstatus sofort an deine Adresse. Der Betreff beginnt mit [Test].'
       ])
     ]),
     el('section', { class: 'card stack' }, [
