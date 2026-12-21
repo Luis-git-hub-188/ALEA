@@ -1,3 +1,4 @@
+import { exportGiftsHtml } from '../lib/html-export.js'
 import { berlinToday } from '../lib/dates.js'
 import {
   birthdayLabel,
@@ -24,11 +25,15 @@ function frames(images, urls, alt) {
 
 export function renderOverview(outlet, workspace) {
   const today = berlinToday()
+  const exportBtn = el('button', { type: 'button' }, ['HTML exportieren'])
+  exportBtn.addEventListener('click', () => exportGiftsHtml(workspace.gifts))
+
   outlet.append(
     el('h1', {}, ['Geschenkübersicht']),
     el('p', { class: 'lede' }, [
       'Alle eigenen Personen, aktiven Ideen und vergangenen Geschenke.'
-    ])
+    ]),
+    exportBtn
   )
   if (!workspace.people.length) {
     outlet.append(el('p', {}, ['Noch keine Person angelegt.']))
