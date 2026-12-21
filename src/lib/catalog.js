@@ -134,6 +134,19 @@ export function suggestIdeas({
   const hasSignals =
     interestTokens.length > 0 || Object.keys(themeWeights).length > 0
 
+  // Themen merken, die in den letzten 2 Jahren schon verschenkt wurden
+  const TWO_YEARS_MS = 2 * 365 * 24 * 60 * 60 * 1000
+  const cutoffTime = Date.now() - TWO_YEARS_MS
+  const recentThemes = new Set()
+  for (const gift of ownGifts) {
+    const giftTime = Date.parse(gift.gift_date || '')
+    if (!Number.isNaN(giftTime) && giftTime >= cutoffTime) {
+      for (const theme of themesForRecord(gift)) {
+        recentThemes.add(theme)
+      }
+    }
+  }
+
   let ranked = CATALOG.filter((entry) => {
     if (usedIds.has(entry.id)) return false
     if (usedTitles.has(normalizeText(entry.title))) return false
@@ -147,8 +160,29 @@ export function suggestIdeas({
       if (interestTokens.some((token) => tokenHits(token, theme))) score += 4
       if (themeWeights[theme]) score += themeWeights[theme] * 2
     }
+
+    // Begründung zusammenbauen
+    const reasons = []
+    const interestHits = entry.themes.filter((theme) =>
+      interestTokens.some((token) => tokenHits(token, theme))
+    )
+    const historyHits = entry.themes.filter((theme) => themeWeights[theme])
+
+    if (interestHits.length) reasons.push(`Interessen: ${interestHits.join(', ')}`)
+    if (historyHits.length) reasons.push(`Historie: ${historyHits.join(', ')}`)
+
+    // Sanfte Abwertung bei kürzlich ähnlich verschenktem Thema
+    if (entry.themes.some((theme) => recentThemes.has(theme))) {
+      score -= 0.5
+      reasons.push('Kürzlich schon ähnlich verschenkt')
+    }
+
     score += (stableHash(`${person.id}:${entry.id}`) % 997) / 1e6
-    return { entry, score }
+    return {
+      entry,
+      score,
+      reason: reasons.join(' · ') || 'Passender Katalogvorschlag'
+    }
   })
 
   if (
@@ -166,5 +200,24 @@ export function suggestIdeas({
   ranked.sort(
     (a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id)
   )
-  return ranked.slice(0, limit).map((item) => item.entry)
+
+  // Vielfalt nur erzwingen, wenn die Top-Auswahl nicht bereits ein klares Interessen-Match hat
+  const perTheme = new Map()
+  const suggestions = []
+  const hasStrongThemeMatch = ranked
+    .slice(0, limit)
+    .every((item) => item.reason.startsWith('Interessen:'))
+
+  for (const item of ranked) {
+    const mainTheme = item.entry.themes?.[0] || 'allgemein'
+    if (!hasStrongThemeMatch && (perTheme.get(mainTheme) || 0) >= 2) continue
+    perTheme.set(mainTheme, (perTheme.get(mainTheme) || 0) + 1)
+    suggestions.push({
+      ...item.entry,
+      reason: item.reason
+    })
+    if (suggestions.length === limit) break
+  }
+
+  return suggestions
 }
