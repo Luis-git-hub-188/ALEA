@@ -14,8 +14,20 @@ import {
   formatIso,
   isChristmasReminderDay
 } from '../_shared/dates.ts'
+import type { CalendarDate } from '../_shared/dates.ts'
 
 const SENDER_NAME = 'Geschenk-Manager'
+
+// Testmodus: Ein Body mit "email" beschränkt den Lauf auf dieses Konto.
+// "date" (JJJJ-MM-TT) ersetzt das heutige Datum. Ohne "send": true werden
+// die Mails nur zurückgegeben. Mit "send": true gehen sie mit [Test]-Betreff
+// an das Konto, ohne Eintrag in email_logs. Der tägliche Cron-Lauf sendet
+// einen leeren Body und ist davon nicht betroffen.
+interface TestOptions {
+  email: string
+  date: CalendarDate | null
+  send: boolean
+}
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return noContent()
@@ -25,28 +37,224 @@ Deno.serve(async (request) => {
   const secret = Deno.env.get('CRON_SECRET') ?? ''
   const header = request.headers.get('Authorization') ?? ''
   const token = header.startsWith('Bearer ') ? header.slice(7) : ''
-  if (!secret || !safeEqual(token, secret))
-    return json({ error: 'Nicht berechtigt.' }, 401)
+  if (!secret || !safeEqual(token, secret)) return selfTest(request, token)
+
+  const parsed = await readTestOptions(request)
+  if ('error' in parsed) return json({ error: parsed.error }, 400)
+  const test = parsed.options
 
   const apiKey = Deno.env.get('BREVO_API_KEY') ?? ''
   const sender = Deno.env.get('BREVO_SENDER_EMAIL') ?? ''
-  if (!apiKey || !sender) {
+  if ((!test || test.send) && (!apiKey || !sender)) {
     return json({ ok: false, skipped: 'Brevo ist nicht konfiguriert.' })
   }
 
-  const today = berlinToday()
+  const today = test?.date ?? berlinToday()
+  const testInfo = test
+    ? { test: true, dryRun: !test.send, date: today.iso }
+    : {}
   const birthdayTarget = birthdayReminderTarget(today)
   const christmasDue = isChristmasReminderDay(today)
   if (!birthdayTarget && !christmasDue)
-    return json({ ok: true, sent: 0, reason: 'Kein fälliger Termin.' })
+    return json({
+      ok: true,
+      sent: 0,
+      reason: 'Kein fälliger Termin.',
+      ...testInfo
+    })
 
   const admin = adminClient()
   const { data: accounts, error } = await admin.rpc('list_reminder_accounts')
   if (error) return json({ error: 'Konten konnten nicht gelesen werden.' }, 500)
-  const list = accounts || []
+  const list = (accounts || []).filter(
+    (account: { email: string }) =>
+      !test || String(account.email).trim().toLowerCase() === test.email
+  )
+  if (test && !list.length)
+    return json(
+      {
+        ok: false,
+        ...testInfo,
+        error:
+          'Kein Konto mit dieser E-Mail, eingeschalteten Erinnerungen und bestätigter Adresse.'
+      },
+      404
+    )
   if (!list.length) return json({ ok: true, sent: 0, skipped: 0 })
 
   const ids = list.map((account: { account_id: string }) => account.account_id)
+  const context = await loadContext(admin, ids)
+  const jobs: Array<{
+    accountId: string
+    email: string
+    kind: string
+    mail: Mail
+  }> = []
+  for (const account of list) {
+    if (birthdayTarget) {
+      const mail = birthdayMail(account.account_id, birthdayTarget, context)
+      if (mail)
+        jobs.push({
+          accountId: account.account_id,
+          email: account.email,
+          kind: 'birthdays_next_month',
+          mail
+        })
+    }
+    if (christmasDue) {
+      const mail = christmasMail(account.account_id, today.year, context)
+      if (mail)
+        jobs.push({
+          accountId: account.account_id,
+          email: account.email,
+          kind: 'christmas',
+          mail
+        })
+    }
+  }
+
+  if (test) {
+    const note = jobs.length
+      ? undefined
+      : 'Für dieses Datum gibt es keine Mail: niemand hat im Folgemonat Geburtstag bzw. niemand steht auf der Weihnachtsliste.'
+    if (!test.send) {
+      const mails = jobs.map((job) => ({
+        kind: job.kind,
+        to: job.email,
+        ...job.mail
+      }))
+      return json({ ok: true, ...testInfo, note, mails })
+    }
+    const results: Array<Record<string, unknown>> = []
+    for (const job of jobs) {
+      const result = await sendBrevo(apiKey, sender, job.email, {
+        ...job.mail,
+        subject: `[Test] ${job.mail.subject}`
+      })
+      results.push({
+        kind: job.kind,
+        to: job.email,
+        status: result.status,
+        detail: result.detail
+      })
+    }
+    return json({ ok: true, ...testInfo, note, results })
+  }
+
+  const summary = { sent: 0, failed: 0, review: 0, skipped: 0, quota: false }
+  for (const job of jobs) {
+    if (summary.sent + summary.failed + summary.review >= MAX_EMAILS_PER_RUN)
+      break
+    const reserved = await reserve(admin, job.accountId, job.kind, today.iso)
+    if (!reserved) {
+      summary.skipped += 1
+      continue
+    }
+    const result = await sendBrevo(apiKey, sender, job.email, job.mail)
+    await admin
+      .from('email_logs')
+      .update({
+        status: result.status,
+        brevo_message_id: result.messageId,
+        result_detail: result.detail,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', reserved)
+    summary[result.status] += 1
+    if (result.quota) {
+      summary.quota = true
+      break
+    }
+  }
+  return json({ ok: true, ...summary })
+})
+
+interface Mail {
+  subject: string
+  text: string
+  html: string
+}
+
+// Testmail aus der App: Ein angemeldeter Nutzer bekommt die Geburtstagsmail
+// für den nächsten Monat und den aktuellen Weihnachtsstatus sofort an die
+// eigene Adresse. Andere Konten sind über diesen Weg nicht erreichbar.
+async function selfTest(request: Request, token: string) {
+  const denied = json({ error: 'Nicht berechtigt.' }, 401)
+  if (!token) return denied
+  let body: unknown = null
+  try {
+    body = await request.json()
+  } catch {
+    body = null
+  }
+  if (!body || (body as Record<string, unknown>).selfTest !== true)
+    return denied
+
+  const admin = adminClient()
+  const { data, error } = await admin.auth.getUser(token)
+  const user = data?.user
+  if (error || !user) return denied
+  if (!user.email || !user.email_confirmed_at)
+    return json(
+      { error: 'Bitte bestätige zuerst deine E-Mail-Adresse.' },
+      400
+    )
+
+  const apiKey = Deno.env.get('BREVO_API_KEY') ?? ''
+  const sender = Deno.env.get('BREVO_SENDER_EMAIL') ?? ''
+  if (!apiKey || !sender)
+    return json({ error: 'Der Mailversand ist nicht eingerichtet.' }, 503)
+
+  const today = berlinToday()
+  const target =
+    today.month === 12
+      ? { year: today.year + 1, month: 1 }
+      : { year: today.year, month: today.month + 1 }
+  const christmasYear =
+    today.month === 12 && today.day > 24 ? today.year + 1 : today.year
+
+  const context = await loadContext(admin, [user.id])
+  const mails = [
+    birthdayMail(user.id, target, context),
+    christmasMail(user.id, christmasYear, context)
+  ].filter((mail): mail is Mail => mail !== null)
+  if (!mails.length)
+    return json({
+      ok: true,
+      sent: 0,
+      to: user.email,
+      note: `Keine Inhalte: Im ${MONTHS[target.month - 1]} hat niemand Geburtstag und auf der Weihnachtsliste ${christmasYear} steht niemand.`
+    })
+
+  let sent = 0
+  const failed: string[] = []
+  for (const mail of mails) {
+    const result = await sendBrevo(apiKey, sender, user.email, {
+      ...mail,
+      subject: `[Test] ${mail.subject}`
+    })
+    if (result.status === 'sent') sent += 1
+    else failed.push(result.detail || result.status)
+    if (result.quota) break
+  }
+  if (!sent)
+    return json(
+      { error: 'Die Testmail konnte nicht verschickt werden.', failed },
+      502
+    )
+  return json({
+    ok: true,
+    sent,
+    failed,
+    to: user.email,
+    subjects: mails.map((mail) => mail.subject)
+  })
+}
+
+async function loadContext(
+  admin: ReturnType<typeof adminClient>,
+  ids: string[]
+) {
   const [people, ideas, tasks, gifts, recipients, occasions] =
     await Promise.all([
       fetchIn(
@@ -92,69 +300,51 @@ Deno.serve(async (request) => {
         'id, account_id, name, kind'
       )
     ])
+  return { people, ideas, tasks, gifts, recipients, occasions }
+}
 
-  const context = { people, ideas, tasks, gifts, recipients, occasions }
-  const jobs: Array<{
-    accountId: string
-    email: string
-    kind: string
-    mail: Mail
-  }> = []
-  for (const account of list) {
-    if (birthdayTarget) {
-      const mail = birthdayMail(account.account_id, birthdayTarget, context)
-      if (mail)
-        jobs.push({
-          accountId: account.account_id,
-          email: account.email,
-          kind: 'birthdays_next_month',
-          mail
-        })
-    }
-    if (christmasDue) {
-      const mail = christmasMail(account.account_id, today.year, context)
-      if (mail)
-        jobs.push({
-          accountId: account.account_id,
-          email: account.email,
-          kind: 'christmas',
-          mail
-        })
-    }
+async function readTestOptions(
+  request: Request
+): Promise<{ options: TestOptions | null } | { error: string }> {
+  let body: unknown = {}
+  try {
+    const raw = await request.text()
+    if (raw.trim()) body = JSON.parse(raw)
+  } catch {
+    return { error: 'Ungültiger JSON-Body.' }
   }
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    return { error: 'Ungültiger JSON-Body.' }
+  const fields = body as Record<string, unknown>
+  if (!('email' in fields) && !('date' in fields) && !('send' in fields))
+    return { options: null }
 
-  const summary = { sent: 0, failed: 0, review: 0, skipped: 0, quota: false }
-  for (const job of jobs) {
-    if (summary.sent + summary.failed + summary.review >= MAX_EMAILS_PER_RUN)
-      break
-    const reserved = await reserve(admin, job.accountId, job.kind, today.iso)
-    if (!reserved) {
-      summary.skipped += 1
-      continue
-    }
-    const result = await sendBrevo(apiKey, sender, job.email, job.mail)
-    await admin
-      .from('email_logs')
-      .update({
-        status: result.status,
-        brevo_message_id: result.messageId,
-        result_detail: result.detail,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', reserved)
-    summary[result.status] += 1
-    if (result.quota) {
-      summary.quota = true
-      break
-    }
+  const email =
+    typeof fields.email === 'string' ? fields.email.trim().toLowerCase() : ''
+  if (!email) return { error: 'Der Testmodus braucht "email".' }
+  let date: CalendarDate | null = null
+  if (fields.date !== undefined) {
+    date = parseIsoDate(fields.date)
+    if (!date)
+      return { error: '"date" muss ein gültiges Datum im Format JJJJ-MM-TT sein.' }
   }
-  return json({ ok: true, ...summary })
-})
+  if (fields.send !== undefined && typeof fields.send !== 'boolean')
+    return { error: '"send" muss true oder false sein.' }
+  return { options: { email, date, send: fields.send === true } }
+}
 
-interface Mail {
-  subject: string
-  text: string
-  html: string
+function parseIsoDate(value: unknown): CalendarDate | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return null
+  const [year, month, day] = value.split('-').map(Number)
+  const check = new Date(Date.UTC(year, month - 1, day))
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  )
+    return null
+  return { year, month, day, iso: value }
 }
 
 async function fetchIn(
