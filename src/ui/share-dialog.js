@@ -127,15 +127,13 @@ export function openShareDialog({ people, ideas, presetPersonId }) {
   ])
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
-    const ids = ideas
-      .filter(
-        (idea) =>
-          selectedIdeas.has(idea.id) &&
-          selectedPeople.has(idea.person_id) &&
-          !idea.archived_at
-      )
-      .map((idea) => idea.id)
-    if (!ids.length) {
+    const chosen = ideas.filter(
+      (idea) =>
+        selectedIdeas.has(idea.id) &&
+        selectedPeople.has(idea.person_id) &&
+        !idea.archived_at
+    )
+    if (!chosen.length) {
       error.hidden = false
       error.textContent = 'Bitte mindestens eine Idee auswählen.'
       return
@@ -143,7 +141,7 @@ export function openShareDialog({ people, ideas, presetPersonId }) {
     submit.disabled = true
     submit.textContent = 'Wird erstellt …'
     try {
-      const { token, share } = await createShare(ids)
+      const { token, share } = await createShare(chosen)
       const url = new URL(publicAppUrl())
       url.hash = `/geteilt/${token}`
       dialog.close()

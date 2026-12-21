@@ -1,6 +1,6 @@
 import { fetchSharedImage, explain, resolveShare } from '../data/api.js'
 import { isSafeHttpUrl } from '../lib/format.js'
-import { el } from '../ui/dom.js'
+import { el, replace } from '../ui/dom.js'
 import { errorBanner, loadingLine } from '../ui/feedback.js'
 
 export function renderPublicShare(token) {
@@ -15,7 +15,7 @@ async function load(main, token) {
   try {
     const payload = await resolveShare(token)
     const people = payload.people || []
-    main.replaceChildren(
+    replace(main, [
       el('p', { class: 'eyebrow' }, ['Geschenk-Manager']),
       el('h1', {}, ['Mit dir geteilte Ideen']),
       el('p', { class: 'lede' }, [
@@ -29,20 +29,23 @@ async function load(main, token) {
             ])
           )
         : el('p', {}, ['Für diesen Link sind gerade keine Ideen sichtbar.'])
-    )
+    ])
   } catch (error) {
     if (error.code === 'share-unavailable') {
-      main.replaceChildren(
-        el('h1', {}, ['Dieser Freigabelink ist nicht verfügbar'])
-      )
+      replace(main, [
+        el('h1', {}, ['Dieser Freigabelink ist nicht verfügbar']),
+        el('p', { class: 'lede' }, [
+          'Der Link ist ungültig, abgelaufen oder wurde widerrufen. Freigaben gelten sieben Tage.'
+        ])
+      ])
       return
     }
-    main.replaceChildren(
+    replace(main, [
       errorBanner(explain(error), () => {
-        main.replaceChildren(loadingLine('Freigabe wird geprüft …'))
+        replace(main, [loadingLine('Freigabe wird geprüft …')])
         load(main, token)
       })
-    )
+    ])
   }
 }
 

@@ -71,6 +71,21 @@ a:hover {
   color: var(--color-primary-hover);
 }
 
+a.btn:hover,
+a.btn:focus-visible {
+  color: var(--color-primary-text);
+}
+
+a.btn.btn-secondary:hover,
+a.btn.btn-secondary:focus-visible {
+  color: var(--color-text);
+}
+
+a.btn.btn-ghost:hover,
+a.btn.btn-ghost:focus-visible {
+  color: var(--color-primary-hover);
+}
+
 .wrap {
   overflow-wrap: anywhere;
 }
@@ -228,7 +243,7 @@ label.field {
 .label-line,
 .check-line {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--space-1);
 }
 
@@ -283,7 +298,7 @@ label.field {
   }
 }
 
-input,
+input:not([type='checkbox']):not([type='radio']),
 select,
 textarea {
   width: 100%;
@@ -321,8 +336,14 @@ button,
   color: var(--color-primary-text);
 }
 
-.btn:hover {
+.btn:hover,
+.btn:focus-visible {
   background: var(--color-primary-hover);
+  color: var(--color-primary-text);
+}
+
+.section-cta {
+  width: 100%;
 }
 
 .btn-secondary,
@@ -333,8 +354,10 @@ button:not(.btn) {
 }
 
 .btn-secondary:hover,
+.btn-secondary:focus-visible,
 button:not(.btn):hover {
   background: var(--color-selected);
+  color: var(--color-text);
 }
 
 .btn-danger {
@@ -342,8 +365,10 @@ button:not(.btn):hover {
   color: white;
 }
 
-.btn-danger:hover {
+.btn-danger:hover,
+.btn-danger:focus-visible {
   background: var(--color-danger-hover);
+  color: white;
 }
 
 .btn.btn-ghost {
@@ -352,7 +377,8 @@ button:not(.btn):hover {
   border-color: var(--color-border);
 }
 
-.btn.btn-ghost:hover {
+.btn.btn-ghost:hover,
+.btn.btn-ghost:focus-visible {
   background: var(--color-selected);
   color: var(--color-primary-hover);
 }
@@ -417,12 +443,23 @@ button.btn-danger-quiet:hover {
   align-items: flex-start;
   gap: var(--space-2);
   min-height: 44px;
+  cursor: pointer;
 }
 
-.check input {
-  width: 1.25rem;
-  height: 1.25rem;
-  margin-top: 0.2rem;
+.check input[type='checkbox'] {
+  width: 1.125rem;
+  height: 1.125rem;
+  min-width: 1.125rem;
+  min-height: 1.125rem;
+  margin: 0.2rem 0 0;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--color-primary);
+}
+
+.check > span {
+  min-width: 0;
+  padding-top: 0.05rem;
 }
 
 .status {
@@ -468,6 +505,83 @@ button.btn-danger-quiet:hover {
   flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
+}
+
+.idea-card h4 {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--color-text-muted);
+}
+
+.idea-heading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.idea-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  justify-content: flex-end;
+}
+
+.status-pill {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 999px;
+  padding: 2px var(--space-3);
+  font-size: var(--text-sm);
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+}
+
+.status-pill.status-acquired {
+  background: var(--color-success-bg);
+  color: var(--color-success);
+}
+
+.idea-section {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
+}
+
+.idea-card .task-item {
+  display: grid;
+  gap: var(--space-2);
+  align-items: start;
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-muted);
+}
+
+.task-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-name,
+.task-done {
+  overflow-wrap: anywhere;
+}
+
+.task-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.idea-actions {
+  padding-top: var(--space-2);
+}
+
+.idea-edit {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border);
 }
 
 .inline-form input {
@@ -748,6 +862,7 @@ summary {
   .occasion-row,
   .idea-head,
   .suggestion-head,
+  .idea-flags,
   .person-hero,
   .person-board,
   .fact-grid {

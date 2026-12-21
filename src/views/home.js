@@ -1,5 +1,5 @@
 import { berlinHour, berlinToday } from '../lib/dates.js'
-import { greeting, planningHint, relativeDay } from '../lib/format.js'
+import { formatDate, greeting, planningHint, relativeDay } from '../lib/format.js'
 import { activeIdeas, buildHomeModel } from '../lib/planner.js'
 import { append, el, routeLink } from '../ui/dom.js'
 import { emptyState } from '../ui/feedback.js'
@@ -36,9 +36,36 @@ function birthdayList(items, today) {
         el('span', { class: 'meta' }, [
           ` ${planningHint(activeIdeas(item.ideas).length)}`
         ]),
-        item.ideas.some((idea) => idea.occasion?.kind === 'birthday')
+        item.ideas.length
           ? null
           : el('span', { class: 'meta' }, [' Noch keine Idee zum Geburtstag.'])
+      ])
+    )
+  )
+}
+
+function occasionBlock(blocks) {
+  return el(
+    'div',
+    { class: 'stack' },
+    blocks.map((block) =>
+      el('article', { class: 'stack' }, [
+        el('h3', {}, [block.name]),
+        block.date
+          ? el('p', { class: 'meta' }, [formatDate(block.date)])
+          : null,
+        el(
+          'ul',
+          { class: 'plain-list' },
+          block.rows.map((row) =>
+            el('li', {}, [
+              routeLink(`/personen/${row.person.id}`, row.person.name, {
+                class: 'person-name'
+              }),
+              el('span', { class: 'meta' }, [` ${row.summary}`])
+            ])
+          )
+        )
       ])
     )
   )
@@ -98,6 +125,12 @@ export function renderHome(outlet, workspace) {
           el('h2', {}, [model.christmas.label]),
           el('p', { class: 'meta' }, [model.christmas.detail]),
           christmasBlock(model.christmas)
+        ])
+      : null,
+    occasions: model.customOccasions.length
+      ? el('section', { class: 'card stack' }, [
+          el('h2', {}, ['Weitere Anlässe']),
+          occasionBlock(model.customOccasions)
         ])
       : null
   }

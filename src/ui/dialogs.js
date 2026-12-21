@@ -117,7 +117,15 @@ export function openPersonDialog({ person, onSubmit }) {
   name.input.focus()
 }
 
-export function openGiftDialog({ title, people, occasions, preset, onSubmit }) {
+export function openGiftDialog({
+  title,
+  people,
+  occasions,
+  preset,
+  onSubmit,
+  confirmLabel = 'Als Geschenk eintragen',
+  description = ''
+}) {
   const dialog = el('dialog', { class: 'modal' })
   const person = selectField(
     'gift-person',
@@ -165,11 +173,10 @@ export function openGiftDialog({ title, people, occasions, preset, onSubmit }) {
     role: 'alert',
     hidden: true
   })
-  const submit = el('button', { class: 'btn', type: 'submit' }, [
-    'Als Geschenk eintragen'
-  ])
+  const submit = el('button', { class: 'btn', type: 'submit' }, [confirmLabel])
   const form = el('form', { class: 'stack', novalidate: true }, [
     el('h2', {}, [title]),
+    description ? el('p', {}, [description]) : null,
     person.node,
     occasion.node,
     date.node,
@@ -222,7 +229,7 @@ export function openGiftDialog({ title, people, occasions, preset, onSubmit }) {
       error.hidden = false
       error.textContent = caught.message
       submit.disabled = false
-      submit.textContent = 'Als Geschenk eintragen'
+      submit.textContent = confirmLabel
     }
   })
   dialog.append(form)
