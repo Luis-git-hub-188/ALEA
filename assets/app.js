@@ -21157,7 +21157,8 @@ function assembleWorkspace({
   images,
   tasks,
   gifts,
-  recipients
+  recipients,
+  occasionPeople = []
 }) {
   const peopleById = new Map(people.map((person) => [person.id, person]));
   const occasionsById = new Map(
@@ -21185,7 +21186,14 @@ function assembleWorkspace({
     occasion: occasionsById.get(gift.occasion_id) || null,
     images: imagesByIdea.get(gift.source_idea_id) || []
   }));
-  return { people, occasions, ideas: fullIdeas, gifts: fullGifts, recipients };
+  return {
+    people,
+    occasions,
+    ideas: fullIdeas,
+    gifts: fullGifts,
+    recipients,
+    occasionPeople
+  };
 }
 async function signPaths(paths) {
   const unique = [...new Set(paths.filter(Boolean))];
@@ -21209,6 +21217,7 @@ async function loadWorkspace() {
     tasks,
     gifts,
     recipients,
+    occasionPeople,
     profileResult
   ] = await Promise.all([
     fetchAll("people", (query) => query.order("name", { ascending: true })),
@@ -21230,6 +21239,7 @@ async function loadWorkspace() {
       (query) => query.order("gift_date", { ascending: false })
     ),
     fetchAll("christmas_recipients"),
+    fetchAll("occasion_people"),
     supabase.from("profiles").select("id, reminder_enabled").eq("id", user.id).maybeSingle()
   ]);
   if (profileResult.error) throw profileResult.error;
@@ -21247,7 +21257,8 @@ async function loadWorkspace() {
     images,
     tasks,
     gifts,
-    recipients
+    recipients,
+    occasionPeople
   });
   const urls = await signPaths(images.map((image) => image.storage_path));
   return { user, profile: profileResult.data, ...workspace, urls };
@@ -21451,6 +21462,31 @@ async function deleteGift(id) {
   const { error } = await supabase.from("gifts").delete().eq("id", id);
   if (error) throw error;
 }
+async function saveOccasionPeople(occasionId, personIds) {
+  const user = await requireUser();
+  const { data: existing, error } = await supabase.from("occasion_people").select("id, person_id").eq("occasion_id", occasionId);
+  if (error) throw error;
+  const wanted = new Set(personIds);
+  const current = new Map(
+    (existing || []).map((row) => [row.person_id, row.id])
+  );
+  const removeIds = [...current.entries()].filter(([personId]) => !wanted.has(personId)).map(([, id]) => id);
+  const add = [...wanted].filter((personId) => !current.has(personId));
+  if (removeIds.length) {
+    const { error: deleteError } = await supabase.from("occasion_people").delete().in("id", removeIds);
+    if (deleteError) throw deleteError;
+  }
+  if (add.length) {
+    const { error: insertError } = await supabase.from("occasion_people").insert(
+      add.map((personId) => ({
+        account_id: user.id,
+        occasion_id: occasionId,
+        person_id: personId
+      }))
+    );
+    if (insertError) throw insertError;
+  }
+}
 async function setChristmasRecipient(personId, year, marked) {
   const user = await requireUser();
   if (marked) {
@@ -21504,7 +21540,7 @@ async function sha256Hex(value) {
   );
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-async function createShare(ideaIds) {
+async function createShare(ideas) {
   const user = await requireUser();
   const tokenBytes = new Uint8Array(32);
   crypto.getRandomValues(tokenBytes);
@@ -21515,11 +21551,11 @@ async function createShare(ideaIds) {
     token_hash: tokenHash
   }).select("id, expires_at, created_at").single();
   if (error) throw error;
-  const rows = ideaIds.map((ideaId) => ({
+  const rows = ideas.map((idea) => ({
     account_id: user.id,
     share_id: share.id,
-    idea_id: ideaId,
-    person_id: ideaId
+    idea_id: idea.id,
+    person_id: idea.person_id
   }));
   const { error: itemError } = await supabase.from("share_items").insert(rows);
   if (itemError) {
@@ -21553,42 +21589,50 @@ async function deleteAccount(confirmation) {
     throw new Error(payload.error || "Das Konto konnte nicht gelöscht werden.");
   await supabase.auth.signOut({ scope: "local" });
 }
+const SHARE_UNAVAILABLE = "Dieser Freigabelink ist nicht verfügbar";
+const SHARE_LOAD_ERROR = "Die Freigabe konnte nicht geladen werden.";
+function publicFunctionHeaders(extra = {}) {
+  const key = supabaseKey();
+  const headers = { apikey: key, ...extra };
+  if (key.split(".").length === 3) headers.Authorization = `Bearer ${key}`;
+  return headers;
+}
 async function resolveShare(token) {
-  const response = await fetch(`${supabaseUrl()}/functions/v1/share-resolve`, {
-    method: "POST",
-    cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      apikey: supabaseKey(),
-      Authorization: `Bearer ${supabaseKey()}`
-    },
-    body: JSON.stringify({ token })
-  });
+  let response;
+  try {
+    response = await fetch(`${supabaseUrl()}/functions/v1/share-resolve`, {
+      method: "POST",
+      cache: "no-store",
+      headers: publicFunctionHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ token })
+    });
+  } catch {
+    throw new Error(SHARE_LOAD_ERROR);
+  }
   const payload = await response.json().catch(() => ({}));
-  if (response.status === 404) {
-    const unavailable = new Error("Dieser Freigabelink ist nicht verfügbar");
+  const message = String(payload.error || payload.message || "");
+  if (response.status === 404 && /nicht verfügbar/i.test(message)) {
+    const unavailable = new Error(SHARE_UNAVAILABLE);
     unavailable.code = "share-unavailable";
     throw unavailable;
   }
-  if (!response.ok)
-    throw new Error(
-      payload.error || "Die Freigabe konnte nicht geladen werden."
-    );
+  if (!response.ok) throw new Error(SHARE_LOAD_ERROR);
   return payload;
 }
 async function fetchSharedImage(token, imageId) {
-  const url = new URL(`${supabaseUrl()}/functions/v1/share-image`);
-  url.searchParams.set("token", token);
-  url.searchParams.set("image", imageId);
-  const response = await fetch(url, {
-    cache: "no-store",
-    headers: {
-      apikey: supabaseKey(),
-      Authorization: `Bearer ${supabaseKey()}`
-    }
-  });
-  if (!response.ok) return null;
-  return URL.createObjectURL(await response.blob());
+  try {
+    const url = new URL(`${supabaseUrl()}/functions/v1/share-image`);
+    url.searchParams.set("token", token);
+    url.searchParams.set("image", imageId);
+    const response = await fetch(url, {
+      cache: "no-store",
+      headers: publicFunctionHeaders()
+    });
+    if (!response.ok) return null;
+    return URL.createObjectURL(await response.blob());
+  } catch {
+    return null;
+  }
 }
 function explain(error) {
   return userError(error);
@@ -22123,7 +22167,7 @@ function relativeDay(iso, todayIso) {
 function birthdayLabel(person, today) {
   if (!(person == null ? void 0 : person.birth_date)) return "Kein Geburtstag hinterlegt";
   const next = nextBirthday(person.birth_date, today);
-  return `Geburtstag ${formatDate(person.birth_date)}, nächster Termin ${formatDate(next.iso)}`;
+  return `Geburtstag ${formatDate(person.birth_date)} · nächster ${formatDate(next.iso)}`;
 }
 function greeting(hour) {
   if (hour < 11) return "Guten Morgen";
@@ -22159,7 +22203,96 @@ function christmasIsRelevant({ today, recipients, ideas }) {
 function taskDue(task, today) {
   return task.status === "open" && task.due_date && task.due_date <= today.iso;
 }
-function buildHomeModel({ people, ideas, gifts, recipients, occasions }, today) {
+function occasionIdeaText(ideas) {
+  const titles = (ideas || []).map((idea) => idea.title).filter(Boolean);
+  if (!titles.length) return "Noch keine Geschenkidee";
+  if (titles.length <= 3) return titles.join(" · ");
+  return `${titles.length} Ideen, darunter ${titles.slice(0, 2).join(" · ")}`;
+}
+function isPersonLinkedToCustomOccasion(personId, occasion, ideas, occasionPeople = []) {
+  if (!occasion || occasion.kind !== "custom") return false;
+  if (occasionPeople.some(
+    (row) => row.occasion_id === occasion.id && row.person_id === personId
+  )) {
+    return true;
+  }
+  return activeIdeas(ideas).some(
+    (idea) => idea.person_id === personId && idea.occasion_id === occasion.id
+  );
+}
+function nextPersonTerm(person, { ideas, recipients = [], occasions = [], occasionPeople = [] }, today) {
+  const candidates = [];
+  const birthday = person.birth_date ? nextBirthday(person.birth_date, today) : null;
+  if (birthday) {
+    candidates.push({ name: "Geburtstag", date: birthday.iso });
+  }
+  for (const row of recipients) {
+    if (row.person_id !== person.id) continue;
+    const date = christmasDate(row.year);
+    if (date.iso < today.iso) continue;
+    candidates.push({ name: "Weihnachten", date: date.iso });
+  }
+  for (const occasion of occasions) {
+    if (occasion.kind !== "custom" || !occasion.occasion_date) continue;
+    if (occasion.occasion_date < today.iso) continue;
+    if (!isPersonLinkedToCustomOccasion(
+      person.id,
+      occasion,
+      ideas,
+      occasionPeople
+    )) {
+      continue;
+    }
+    candidates.push({ name: occasion.name, date: occasion.occasion_date });
+  }
+  candidates.sort(
+    (a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name, "de")
+  );
+  return candidates[0] || null;
+}
+function customOccasionBlocks({
+  people,
+  ideas,
+  occasions,
+  occasionPeople = []
+}) {
+  const peopleById = new Map(people.map((person) => [person.id, person]));
+  const blocks = [];
+  for (const occasion of occasions || []) {
+    if (occasion.kind !== "custom") continue;
+    const ideaRows = ideas.filter((idea) => idea.occasion_id === occasion.id);
+    const manualIds = occasionPeople.filter((row) => row.occasion_id === occasion.id).map((row) => row.person_id);
+    const personIds = [
+      .../* @__PURE__ */ new Set([...ideaRows.map((idea) => idea.person_id), ...manualIds])
+    ];
+    const rows = personIds.map((id) => peopleById.get(id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, "de")).map((person) => {
+      const personIdeas = ideaRows.filter(
+        (idea) => idea.person_id === person.id
+      );
+      return {
+        person,
+        ideas: personIdeas,
+        summary: occasionIdeaText(personIdeas)
+      };
+    });
+    if (!rows.length) continue;
+    blocks.push({
+      id: occasion.id,
+      name: occasion.name,
+      date: occasion.occasion_date || "",
+      rows
+    });
+  }
+  blocks.sort((a, b) => {
+    if (a.date && b.date)
+      return a.date.localeCompare(b.date) || a.name.localeCompare(b.name, "de");
+    if (a.date) return -1;
+    if (b.date) return 1;
+    return a.name.localeCompare(b.name, "de");
+  });
+  return blocks;
+}
+function buildHomeModel({ people, ideas, gifts, recipients, occasions, occasionPeople = [] }, today) {
   const currentIdeas = activeIdeas(ideas);
   const dueTasks = currentIdeas.flatMap(
     (idea) => (idea.tasks || []).filter((task) => taskDue(task, today)).map((task) => {
@@ -22178,7 +22311,10 @@ function buildHomeModel({ people, ideas, gifts, recipients, occasions }, today) 
   const birthdays = people.filter((person) => person.birth_date).map((person) => {
     const next = nextBirthday(person.birth_date, today);
     const personIdeas = currentIdeas.filter(
-      (idea) => idea.person_id === person.id
+      (idea) => {
+        var _a;
+        return idea.person_id === person.id && ((_a = idea.occasion) == null ? void 0 : _a.kind) === "birthday";
+      }
     );
     return {
       person,
@@ -22212,6 +22348,13 @@ function buildHomeModel({ people, ideas, gifts, recipients, occasions }, today) 
       href: "#/anlaesse"
     };
   }
+  const customOccasions = customOccasionBlocks({
+    people,
+    ideas: currentIdeas,
+    occasions,
+    occasionPeople
+  });
+  const upcomingOccasionDates = customOccasions.map((block) => block.date).filter((date) => date && date >= today.iso).sort();
   const sections = [];
   if (dueTasks.length) sections.push({ key: "tasks", date: dueTasks[0].date });
   else sections.push({ key: "tasks", date: "9999-12-31" });
@@ -22219,6 +22362,12 @@ function buildHomeModel({ people, ideas, gifts, recipients, occasions }, today) 
     sections.push({ key: "birthdays", date: birthdays[0].date });
   if (christmasBlock2)
     sections.push({ key: "christmas", date: christmasBlock2.date });
+  if (customOccasions.length) {
+    sections.push({
+      key: "occasions",
+      date: upcomingOccasionDates[0] || "9999-12-30"
+    });
+  }
   sections.sort((a, b) => a.date.localeCompare(b.date));
   const candidates = [
     ...dueTasks.map((item2) => ({ ...item2, kind: "task", title: item2.label })),
@@ -22227,12 +22376,20 @@ function buildHomeModel({ people, ideas, gifts, recipients, occasions }, today) 
       kind: "birthday",
       title: `Geburtstag von ${item2.person.name}`
     })),
-    ...christmasBlock2 ? [{ ...christmasBlock2, kind: "christmas", title: christmasBlock2.label }] : []
+    ...christmasBlock2 ? [{ ...christmasBlock2, kind: "christmas", title: christmasBlock2.label }] : [],
+    ...customOccasions.filter((block) => block.date && block.date >= today.iso).map((block) => ({
+      kind: "occasion",
+      title: block.name,
+      date: block.date,
+      detail: `${formatDate(block.date)} · ${relativeDay(block.date, today.iso)} · ${block.rows.map((row) => row.person.name).join(", ")}`,
+      href: block.rows.length === 1 ? `#/personen/${block.rows[0].person.id}` : "#/anlaesse"
+    }))
   ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
   return {
     dueTasks,
     birthdays: birthdays.slice(0, 5),
     christmas: christmasBlock2,
+    customOccasions,
     sections: sections.map((section) => section.key),
     nextItem: candidates[0] || null,
     occasions
@@ -22295,10 +22452,31 @@ function birthdayList(items, today) {
         el("span", { class: "meta" }, [
           ` ${planningHint(activeIdeas(item2.ideas).length)}`
         ]),
-        item2.ideas.some((idea) => {
-          var _a;
-          return ((_a = idea.occasion) == null ? void 0 : _a.kind) === "birthday";
-        }) ? null : el("span", { class: "meta" }, [" Noch keine Idee zum Geburtstag."])
+        item2.ideas.length ? null : el("span", { class: "meta" }, [" Noch keine Idee zum Geburtstag."])
+      ])
+    )
+  );
+}
+function occasionBlock(blocks) {
+  return el(
+    "div",
+    { class: "stack" },
+    blocks.map(
+      (block) => el("article", { class: "stack" }, [
+        el("h3", {}, [block.name]),
+        block.date ? el("p", { class: "meta" }, [formatDate(block.date)]) : null,
+        el(
+          "ul",
+          { class: "plain-list" },
+          block.rows.map(
+            (row) => el("li", {}, [
+              routeLink(`/personen/${row.person.id}`, row.person.name, {
+                class: "person-name"
+              }),
+              el("span", { class: "meta" }, [` ${row.summary}`])
+            ])
+          )
+        )
       ])
     )
   );
@@ -22354,6 +22532,10 @@ function renderHome(outlet, workspace) {
       el("h2", {}, [model.christmas.label]),
       el("p", { class: "meta" }, [model.christmas.detail]),
       christmasBlock(model.christmas)
+    ]) : null,
+    occasions: model.customOccasions.length ? el("section", { class: "card stack" }, [
+      el("h2", {}, ["Weitere Anlässe"]),
+      occasionBlock(model.customOccasions)
     ]) : null
   };
   const next = model.nextItem;
@@ -22488,7 +22670,15 @@ function openPersonDialog({ person, onSubmit }) {
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   name.input.focus();
 }
-function openGiftDialog({ title, people, occasions, preset, onSubmit }) {
+function openGiftDialog({
+  title,
+  people,
+  occasions,
+  preset,
+  onSubmit,
+  confirmLabel = "Als Geschenk eintragen",
+  description = ""
+}) {
   const dialog = el("dialog", { class: "modal" });
   const person = selectField(
     "gift-person",
@@ -22536,11 +22726,10 @@ function openGiftDialog({ title, people, occasions, preset, onSubmit }) {
     role: "alert",
     hidden: true
   });
-  const submit = el("button", { class: "btn", type: "submit" }, [
-    "Als Geschenk eintragen"
-  ]);
+  const submit = el("button", { class: "btn", type: "submit" }, [confirmLabel]);
   const form = el("form", { class: "stack", novalidate: true }, [
     el("h2", {}, [title]),
+    description ? el("p", {}, [description]) : null,
     person.node,
     occasion.node,
     date.node,
@@ -22591,7 +22780,7 @@ function openGiftDialog({ title, people, occasions, preset, onSubmit }) {
       error.hidden = false;
       error.textContent = caught.message;
       submit.disabled = false;
-      submit.textContent = "Als Geschenk eintragen";
+      submit.textContent = confirmLabel;
     }
   });
   dialog.append(form);
@@ -22708,12 +22897,16 @@ function renderPeople(outlet, initial, { openNew = false } = {}) {
           const count = activeIdeas(workspace.ideas).filter(
             (idea) => idea.person_id === person.id
           ).length;
+          const nextTerm = nextPersonTerm(person, workspace, today);
           return el("li", { class: "card person-row" }, [
             el("div", {}, [
               routeLink(`/personen/${person.id}`, person.name, {
                 class: "person-name"
               }),
               el("p", { class: "meta" }, [birthdayLabel(person, today)]),
+              nextTerm ? el("p", { class: "meta" }, [
+                `Nächster Termin · ${nextTerm.name} am ${formatDate(nextTerm.date)}`
+              ]) : null,
               el("p", {}, [planningHint(count)])
             ]),
             el("div", { class: "row-actions" }, [
@@ -23139,6 +23332,7 @@ function suggestIdeas({
   occasion = null,
   limit = 3
 }) {
+  var _a;
   const ownIdeas = ideas.filter((item2) => item2.person_id === person.id);
   const ownGifts = gifts.filter((item2) => item2.person_id === person.id);
   const usedTitles = new Set(
@@ -23157,6 +23351,17 @@ function suggestIdeas({
     }
   }
   const hasSignals = interestTokens.length > 0 || Object.keys(themeWeights).length > 0;
+  const TWO_YEARS_MS = 2 * 365 * 24 * 60 * 60 * 1e3;
+  const cutoffTime = Date.now() - TWO_YEARS_MS;
+  const recentThemes = /* @__PURE__ */ new Set();
+  for (const gift of ownGifts) {
+    const giftTime = Date.parse(gift.gift_date || "");
+    if (!Number.isNaN(giftTime) && giftTime >= cutoffTime) {
+      for (const theme of themesForRecord(gift)) {
+        recentThemes.add(theme);
+      }
+    }
+  }
   let ranked = CATALOG.filter((entry) => {
     if (usedIds.has(entry.id)) return false;
     if (usedTitles.has(normalizeText(entry.title))) return false;
@@ -23170,8 +23375,23 @@ function suggestIdeas({
       if (interestTokens.some((token) => tokenHits(token, theme))) score += 4;
       if (themeWeights[theme]) score += themeWeights[theme] * 2;
     }
+    const reasons = [];
+    const interestHits = entry.themes.filter(
+      (theme) => interestTokens.some((token) => tokenHits(token, theme))
+    );
+    const historyHits = entry.themes.filter((theme) => themeWeights[theme]);
+    if (interestHits.length) reasons.push(`Interessen: ${interestHits.join(", ")}`);
+    if (historyHits.length) reasons.push(`Historie: ${historyHits.join(", ")}`);
+    if (entry.themes.some((theme) => recentThemes.has(theme))) {
+      score -= 0.5;
+      reasons.push("Kürzlich schon ähnlich verschenkt");
+    }
     score += stableHash(`${person.id}:${entry.id}`) % 997 / 1e6;
-    return { entry, score };
+    return {
+      entry,
+      score,
+      reason: reasons.join(" · ") || "Passender Katalogvorschlag"
+    };
   });
   if (!hasSignals && ((occasion == null ? void 0 : occasion.kind) === "birthday" || (occasion == null ? void 0 : occasion.kind) === "christmas")) {
     const matching = ranked.filter(
@@ -23182,7 +23402,20 @@ function suggestIdeas({
   ranked.sort(
     (a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id)
   );
-  return ranked.slice(0, limit).map((item2) => item2.entry);
+  const perTheme = /* @__PURE__ */ new Map();
+  const suggestions = [];
+  const hasStrongThemeMatch = ranked.slice(0, limit).every((item2) => item2.reason.startsWith("Interessen:"));
+  for (const item2 of ranked) {
+    const mainTheme = ((_a = item2.entry.themes) == null ? void 0 : _a[0]) || "allgemein";
+    if (!hasStrongThemeMatch && (perTheme.get(mainTheme) || 0) >= 2) continue;
+    perTheme.set(mainTheme, (perTheme.get(mainTheme) || 0) + 1);
+    suggestions.push({
+      ...item2.entry,
+      reason: item2.reason
+    });
+    if (suggestions.length === limit) break;
+  }
+  return suggestions;
 }
 const DATE_HELP$1 = "Das Datum steht an der Idee und zeigt, wann du sie umsetzen möchtest.";
 const YEAR_HELP$1 = "Die Idee wird in der Weihnachtsplanung dieses Jahres angezeigt.";
@@ -23602,45 +23835,58 @@ function ideaCard(idea, { people, occasions, urls, showPerson, onChange }) {
     "ul",
     { class: "task-list" },
     (idea.tasks || []).map(
-      (task) => el("li", {}, [
-        el("span", { class: task.status === "done" ? "task-done" : "" }, [
-          task.body,
-          task.due_date ? ` · ${formatDate(task.due_date)}` : ""
+      (task) => el("li", { class: "task-item" }, [
+        el("div", { class: "task-main" }, [
+          el("p", { class: task.status === "done" ? "task-done" : "task-name" }, [
+            task.body
+          ]),
+          el("p", { class: "meta" }, [
+            [
+              task.due_date ? `Fällig am ${formatDate(task.due_date)}` : "",
+              statusText(task.status)
+            ].filter(Boolean).join(" · ")
+          ])
         ]),
-        el("span", { class: "status" }, [statusText(task.status)]),
-        button(task.status === "done" ? "Wieder öffnen" : "Erledigen", {
-          onClick: () => run(
-            () => updateTask(task.id, {
-              status: task.status === "done" ? "open" : "done"
-            })
-          )
-        }),
-        button("Aufgabe löschen", {
-          onClick: async () => {
-            const ok = await confirmDialog({
-              title: "Aufgabe löschen",
-              body: `„${task.body}“ wird gelöscht.`,
-              confirmLabel: "Aufgabe löschen",
-              danger: true
-            });
-            if (ok) await run(() => deleteTask(task.id));
-          }
-        })
+        el("div", { class: "task-actions" }, [
+          button(task.status === "done" ? "Wieder öffnen" : "Erledigen", {
+            class: "btn btn-secondary",
+            onClick: () => run(
+              () => updateTask(task.id, {
+                status: task.status === "done" ? "open" : "done"
+              })
+            )
+          }),
+          button("Aufgabe löschen", {
+            class: "btn-danger-quiet",
+            onClick: async () => {
+              const ok = await confirmDialog({
+                title: "Aufgabe löschen",
+                body: `„${task.body}“ wird gelöscht.`,
+                confirmLabel: "Aufgabe löschen",
+                danger: true
+              });
+              if (ok) await run(() => deleteTask(task.id));
+            }
+          })
+        ])
       ])
     )
   );
   const taskText = el("input", {
+    id: `task-body-${idea.id}`,
     type: "text",
-    maxlength: LIMITS.task,
-    "aria-label": "Aufgabentext"
+    maxlength: LIMITS.task
   });
   const taskDate = el("input", {
-    type: "date",
-    "aria-label": "Termin der Aufgabe"
+    id: `task-date-${idea.id}`,
+    type: "date"
   });
-  const taskForm = el("form", { class: "inline-form" }, [
-    taskText,
-    taskDate,
+  const taskForm = el("form", { class: "task-form stack" }, [
+    el("label", { class: "field" }, [
+      el("span", {}, ["Neue Aufgabe"]),
+      taskText
+    ]),
+    el("label", { class: "field" }, [el("span", {}, ["Fällig am"]), taskDate]),
     el("button", { class: "btn btn-secondary", type: "submit" }, [
       "Aufgabe hinzufügen"
     ])
@@ -23762,15 +24008,35 @@ function ideaCard(idea, { people, occasions, urls, showPerson, onChange }) {
       })
     );
   });
+  const editPanel = el("div", { class: "idea-edit stack", hidden: true }, [
+    editForm
+  ]);
+  const editButton = button("Angaben bearbeiten", {
+    class: "btn btn-ghost",
+    onClick: () => {
+      const opening = editPanel.hidden;
+      editPanel.hidden = !opening;
+      editButton.textContent = opening ? "Angaben schließen" : "Angaben bearbeiten";
+      if (opening) editTitle.focus();
+    }
+  });
   append(card, [
     el("header", { class: "idea-head" }, [
-      el("div", {}, [
-        el("h3", { class: "idea-title" }, [idea.title]),
-        showPerson ? el("p", { class: "meta" }, [((_a = idea.person) == null ? void 0 : _a.name) || ""]) : null
+      el("div", { class: "idea-heading" }, [
+        el("h3", { class: "idea-title wrap" }, [idea.title]),
+        showPerson && ((_a = idea.person) == null ? void 0 : _a.name) ? el("p", { class: "meta" }, [idea.person.name]) : null
       ]),
-      el("p", { class: "chip" }, [((_b = idea.occasion) == null ? void 0 : _b.name) || "Anlass"])
+      el("div", { class: "idea-flags" }, [
+        el("p", { class: "chip" }, [((_b = idea.occasion) == null ? void 0 : _b.name) || "Anlass"]),
+        el(
+          "p",
+          {
+            class: `status-pill status-${idea.procurement_status || "open"}`
+          },
+          [statusText(idea.procurement_status)]
+        )
+      ])
     ]),
-    el("p", { class: "status" }, [statusText(idea.procurement_status)]),
     idea.planned_date ? el("p", { class: "meta" }, [
       `Geplant am ${formatDate(idea.planned_date)}`
     ]) : null,
@@ -23786,63 +24052,75 @@ function ideaCard(idea, { people, occasions, urls, showPerson, onChange }) {
       },
       [idea.link]
     ) : null,
-    images,
-    tasks,
-    taskForm,
+    images.childNodes.length ? images : null,
+    el("section", { class: "idea-section stack" }, [
+      el("h4", {}, ["Aufgaben"]),
+      (idea.tasks || []).length ? tasks : el("p", { class: "meta" }, ["Noch keine Aufgabe."]),
+      taskForm
+    ]),
     error,
-    el("div", { class: "row-actions" }, [
-      button(
-        idea.procurement_status === "acquired" ? "Wieder als offen markieren" : "Als besorgt markieren",
-        {
-          onClick: () => run(
-            () => updateIdeaFields(idea.id, {
-              procurement_status: idea.procurement_status === "acquired" ? "open" : "acquired"
-            })
-          )
-        }
-      ),
-      button("Als Geschenk eintragen", {
-        onClick: () => openGiftDialog({
-          title: "Als Geschenk eintragen",
-          people,
-          occasions,
-          preset: {
-            personId: idea.person_id,
-            occasionId: idea.occasion_id,
-            title: idea.title,
-            note: idea.note || "",
-            link: idea.link || "",
-            date: berlinToday().iso
-          },
-          onSubmit: async (values) => {
-            try {
-              await convertIdeaToGift({ ...values, idea_id: idea.id });
-            } catch (caught) {
-              throw new Error(explain(caught));
+    el("div", { class: "idea-actions stack" }, [
+      el("div", { class: "row-actions" }, [
+        button(
+          idea.procurement_status === "acquired" ? "Wieder als offen markieren" : "Als besorgt markieren",
+          {
+            class: "btn",
+            onClick: () => run(
+              () => updateIdeaFields(idea.id, {
+                procurement_status: idea.procurement_status === "acquired" ? "open" : "acquired"
+              })
+            )
+          }
+        ),
+        button("Als verschenkt markieren", {
+          class: "btn btn-secondary",
+          onClick: () => openGiftDialog({
+            title: "Als verschenkt markieren",
+            confirmLabel: "Als verschenkt markieren",
+            description: "Aus der geplanten Idee wird ein Eintrag in der Geschenkhistorie.",
+            people,
+            occasions,
+            preset: {
+              personId: idea.person_id,
+              occasionId: idea.occasion_id,
+              title: idea.title,
+              note: idea.note || "",
+              link: idea.link || "",
+              date: berlinToday().iso
+            },
+            onSubmit: async (values) => {
+              try {
+                await convertIdeaToGift({ ...values, idea_id: idea.id });
+              } catch (caught) {
+                throw new Error(explain(caught));
+              }
+              showToast("Die Idee steht als Geschenk in der Historie.");
+              await onChange();
             }
-            showToast("Das Geschenk steht in der Historie.");
-            await onChange();
+          })
+        })
+      ]),
+      el("div", { class: "row-actions idea-actions-quiet" }, [
+        (idea.images || []).length < LIMITS.images ? el("label", { class: "btn btn-ghost file-btn" }, [
+          "Bild hinzufügen",
+          fileInput
+        ]) : null,
+        editButton,
+        button("Idee löschen", {
+          class: "btn-danger-quiet",
+          onClick: async () => {
+            const ok = await confirmDialog({
+              title: "Idee löschen",
+              body: `„${idea.title}“ wird mit Aufgaben und Bildern gelöscht.`,
+              confirmLabel: "Idee löschen",
+              danger: true
+            });
+            if (ok) await run(() => deleteIdea(idea));
           }
         })
-      }),
-      (idea.images || []).length < LIMITS.images ? el("label", { class: "btn btn-secondary file-btn" }, [
-        "Bild hinzufügen",
-        fileInput
-      ]) : null,
-      button("Idee löschen", {
-        class: "btn btn-danger",
-        onClick: async () => {
-          const ok = await confirmDialog({
-            title: "Idee löschen",
-            body: `„${idea.title}“ wird mit Aufgaben und Bildern gelöscht.`,
-            confirmLabel: "Idee löschen",
-            danger: true
-          });
-          if (ok) await run(() => deleteIdea(idea));
-        }
-      })
+      ])
     ]),
-    el("details", {}, [el("summary", {}, ["Angaben bearbeiten"]), editForm])
+    editPanel
   ]);
   return card;
 }
@@ -23963,10 +24241,10 @@ function openShareDialog({ people, ideas, presetPersonId }) {
   ]);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const ids = ideas.filter(
+    const chosen = ideas.filter(
       (idea) => selectedIdeas.has(idea.id) && selectedPeople.has(idea.person_id) && !idea.archived_at
-    ).map((idea) => idea.id);
-    if (!ids.length) {
+    );
+    if (!chosen.length) {
       error.hidden = false;
       error.textContent = "Bitte mindestens eine Idee auswählen.";
       return;
@@ -23974,7 +24252,7 @@ function openShareDialog({ people, ideas, presetPersonId }) {
     submit.disabled = true;
     submit.textContent = "Wird erstellt …";
     try {
-      const { token, share } = await createShare(ids);
+      const { token, share } = await createShare(chosen);
       const url = new URL(publicAppUrl());
       url.hash = `/geteilt/${token}`;
       dialog.close();
@@ -24032,13 +24310,11 @@ function renderPerson(outlet, initial, personId) {
     header,
     el("div", { class: "person-board" }, [
       el("section", { class: "stack person-ideas" }, [
-        el("div", { class: "section-head" }, [
-          el("h2", {}, ["Geschenkideen"]),
-          button("Idee hinzufügen", {
-            class: "btn",
-            onClick: () => formApi == null ? void 0 : formApi.focus()
-          })
-        ]),
+        el("h2", {}, ["Geschenkideen"]),
+        button("Idee hinzufügen", {
+          class: "btn section-cta",
+          onClick: () => formApi == null ? void 0 : formApi.focus()
+        }),
         ideasSlot,
         formSlot
       ]),
@@ -24171,6 +24447,7 @@ function renderPerson(outlet, initial, personId) {
           (entry) => el("article", { class: "suggestion card" }, [
             el("h3", {}, [entry.title]),
             el("p", {}, [entry.description]),
+            entry.reason ? el("p", { class: "meta suggestion-reason" }, [entry.reason]) : null,
             button("Idee übernehmen", {
               class: "btn btn-secondary",
               onClick: () => formApi == null ? void 0 : formApi.prefill({
@@ -24219,7 +24496,7 @@ function renderPerson(outlet, initial, personId) {
     const gifts = workspace.gifts.filter((gift) => gift.person_id === personId).slice().sort((a, b) => String(b.gift_date).localeCompare(String(a.gift_date)));
     replace(giftsSlot, [
       button("Geschenk eintragen", {
-        class: "btn",
+        class: "btn section-cta",
         onClick: () => {
           var _a;
           return openGiftDialog({
@@ -24583,6 +24860,74 @@ function renderOccasions(outlet, initial) {
       showToast(explain(caught));
     }
   }
+  function assignedIds(occasionId) {
+    return new Set(
+      (workspace.occasionPeople || []).filter((row) => row.occasion_id === occasionId).map((row) => row.person_id)
+    );
+  }
+  function assignedNames(occasionId) {
+    const names = [...assignedIds(occasionId)].map(
+      (personId) => {
+        var _a;
+        return (_a = workspace.people.find((person) => person.id === personId)) == null ? void 0 : _a.name;
+      }
+    ).filter(Boolean).sort((a, b) => a.localeCompare(b, "de"));
+    return names.length ? `Zugeordnet: ${names.join(", ")}` : "Noch keiner Person zugeordnet";
+  }
+  function assignPeople(occasion) {
+    const selected = new Set(assignedIds(occasion.id));
+    const dialog = el("dialog", { class: "modal" });
+    const formError = el("p", {
+      class: "banner banner-error",
+      hidden: true,
+      role: "alert"
+    });
+    const boxes = workspace.people.map((person) => {
+      const input = el("input", {
+        type: "checkbox",
+        checked: selected.has(person.id)
+      });
+      input.addEventListener("change", () => {
+        if (input.checked) selected.add(person.id);
+        else selected.delete(person.id);
+      });
+      return el("label", { class: "check" }, [
+        input,
+        el("span", {}, [person.name])
+      ]);
+    });
+    const form2 = el("form", { class: "stack", novalidate: true }, [
+      el("h2", {}, ["Personen zuordnen"]),
+      el("p", {}, [
+        `Wähle, für wen „${occasion.name}“ auf der Startseite erscheint. Das geht auch ohne Geschenkidee.`
+      ]),
+      el("p", { class: "field-hint" }, [
+        "Personen mit einer aktiven Idee zu diesem Anlass bleiben auf der Startseite sichtbar, auch wenn die Zuordnung hier entfernt wird."
+      ]),
+      workspace.people.length ? el("div", { class: "stack" }, boxes) : el("p", {}, ["Lege zuerst eine Person an."]),
+      formError,
+      el("div", { class: "row-actions" }, [
+        button("Abbrechen", { onClick: () => dialog.close() }),
+        el("button", { class: "btn", type: "submit" }, ["Zuordnung speichern"])
+      ])
+    ]);
+    form2.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        await saveOccasionPeople(occasion.id, [...selected]);
+        dialog.close();
+        showToast("Zuordnung gespeichert.");
+        await reload();
+      } catch (caught) {
+        formError.hidden = false;
+        formError.textContent = explain(caught);
+      }
+    });
+    dialog.append(form2);
+    document.body.append(dialog);
+    dialog.showModal();
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  }
   function paintList() {
     list.replaceChildren(
       ...workspace.occasions.map(
@@ -24591,9 +24936,13 @@ function renderOccasions(outlet, initial) {
             el("h2", {}, [occasion.name]),
             el("p", { class: occasion.kind === "custom" ? "meta" : "chip" }, [
               occasion.kind === "birthday" || occasion.kind === "christmas" ? "Fester Anlass" : occasion.occasion_date ? formatDate(occasion.occasion_date) : "Eigenes Datum"
-            ])
+            ]),
+            occasion.kind === "custom" ? el("p", { class: "meta" }, [assignedNames(occasion.id)]) : null
           ]),
           occasion.kind === "custom" ? el("div", { class: "row-actions" }, [
+            button("Personen zuordnen", {
+              onClick: () => assignPeople(occasion)
+            }),
             button("Bearbeiten", {
               onClick: () => editOccasion(occasion)
             }),
@@ -24683,6 +25032,76 @@ function renderOccasions(outlet, initial) {
   paintList();
   paintPlanner();
 }
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;"
+})[c]);
+const safeHref = (url) => {
+  if (!url) return "";
+  const s = String(url).trim();
+  return /^https?:\/\//i.test(s) ? esc(s) : "";
+};
+const fmtDate = (d) => {
+  if (!d) return "-";
+  const t = new Date(d);
+  return Number.isNaN(t.getTime()) ? esc(d) : t.toLocaleDateString("de-DE");
+};
+function giftRow(g) {
+  var _a, _b;
+  const href = safeHref(g.link);
+  const link = href ? `<a href="${href}" target="_blank" rel="noopener">Link</a>` : "-";
+  const note = g.note ? `<div class="note">${esc(g.note)}</div>` : "";
+  return `<tr>
+    <td>${esc(g.title || "Ohne Titel")}${note}</td>
+    <td>${esc(((_a = g.person) == null ? void 0 : _a.name) || "-")}</td>
+    <td>${esc(((_b = g.occasion) == null ? void 0 : _b.name) || "-")}</td>
+    <td>${fmtDate(g.gift_date)}</td>
+    <td>${link}</td>
+  </tr>`;
+}
+function buildGiftsHtml(gifts = [], exportedAt = /* @__PURE__ */ new Date()) {
+  const rows = gifts.length ? gifts.map(giftRow).join("\n") : '<tr><td colspan="5">Keine Einträge</td></tr>';
+  return `<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <title>Geschenke-Export</title>
+  <style>
+    body { font-family: sans-serif; margin: 24px; color: #111; }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    p { color: #555; font-size: 13px; margin: 0 0 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { border-bottom: 1px solid #ddd; padding: 8px; text-align: left; vertical-align: top; }
+    th { background: #f5f5f5; }
+    .note { color: #555; font-size: 12px; margin-top: 2px; }
+  </style>
+</head>
+<body>
+  <h1>Geschenke</h1>
+  <p>Stand: ${esc(exportedAt.toLocaleString("de-DE"))} · ${gifts.length} Einträge</p>
+  <table>
+    <thead>
+      <tr><th>Titel</th><th>Person</th><th>Anlass</th><th>Datum</th><th>Link</th></tr>
+    </thead>
+    <tbody>
+      ${rows}
+    </tbody>
+  </table>
+</body>
+</html>`;
+}
+function exportGiftsHtml(gifts = []) {
+  const blob = new Blob([buildGiftsHtml(gifts)], { type: "text/html;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `geschenke-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.html`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1e3);
+}
 function frames(images, urls, alt) {
   if (!(images == null ? void 0 : images.length)) return null;
   return el(
@@ -24698,11 +25117,14 @@ function frames(images, urls, alt) {
 }
 function renderOverview(outlet, workspace) {
   const today = berlinToday();
+  const exportBtn = el("button", { type: "button" }, ["HTML exportieren"]);
+  exportBtn.addEventListener("click", () => exportGiftsHtml(workspace.gifts));
   outlet.append(
     el("h1", {}, ["Geschenkübersicht"]),
     el("p", { class: "lede" }, [
       "Alle eigenen Personen, aktiven Ideen und vergangenen Geschenke."
-    ])
+    ]),
+    exportBtn
   );
   if (!workspace.people.length) {
     outlet.append(el("p", {}, ["Noch keine Person angelegt."]));
@@ -24780,6 +25202,25 @@ function renderOverview(outlet, workspace) {
     );
   }
 }
+async function sendTestReminder() {
+  const { data, error } = await supabase.auth.getSession();
+  if (error || !data.session) throw new Error("Bitte melde dich erneut an.");
+  const response = await fetch(`${supabaseUrl()}/functions/v1/send-reminders`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      apikey: supabaseKey(),
+      Authorization: `Bearer ${data.session.access_token}`
+    },
+    body: JSON.stringify({ selfTest: true })
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok)
+    throw new Error(
+      payload.error || "Die Testmail konnte nicht verschickt werden."
+    );
+  return payload;
+}
 function renderSettings(outlet, { user, profile, shares }, reload) {
   const confirmed = Boolean(user.email_confirmed_at || user.confirmed_at);
   const reminder = el("input", {
@@ -24798,6 +25239,25 @@ function renderSettings(outlet, { user, profile, shares }, reload) {
       showToast(explain(error));
     }
   });
+  const testMail = button("Testmail an mich senden", {
+    class: "btn",
+    onClick: async () => {
+      testMail.disabled = true;
+      try {
+        const result = await sendTestReminder();
+        showToast(
+          result.sent ? `Testmail an ${result.to} verschickt: ${result.subjects.join(", ")}.` : result.note || "Es gab nichts zu verschicken."
+        );
+      } catch (error) {
+        showToast(explain(error));
+      } finally {
+        setTimeout(() => {
+          testMail.disabled = false;
+        }, 3e4);
+      }
+    }
+  });
+  testMail.disabled = !confirmed;
   const confirmation = el("input", {
     id: "delete-confirmation",
     type: "email",
@@ -24859,6 +25319,10 @@ function renderSettings(outlet, { user, profile, shares }, reload) {
       ]),
       el("p", { class: "field-hint" }, [
         "Geburtstage am 1. des Monats für den Folgemonat, Weihnachten am 1., 8., 15. und 22. Dezember. Der Versand läuft nur, wenn das Projekt dafür eingerichtet ist."
+      ]),
+      testMail,
+      el("p", { class: "field-hint" }, [
+        "Schickt die Geburtstagsmail für den nächsten Monat und den aktuellen Weihnachtsstatus sofort an deine Adresse. Der Betreff beginnt mit [Test]."
       ])
     ]),
     el("section", { class: "card stack" }, [
@@ -24964,7 +25428,7 @@ async function load(main, token) {
   try {
     const payload = await resolveShare(token);
     const people = payload.people || [];
-    main.replaceChildren(
+    replace(main, [
       el("p", { class: "eyebrow" }, ["Geschenk-Manager"]),
       el("h1", {}, ["Mit dir geteilte Ideen"]),
       el("p", { class: "lede" }, [
@@ -24976,20 +25440,23 @@ async function load(main, token) {
           ...(person.ideas || []).map((idea) => renderIdea(token, idea))
         ])
       ) : el("p", {}, ["Für diesen Link sind gerade keine Ideen sichtbar."])
-    );
+    ]);
   } catch (error) {
     if (error.code === "share-unavailable") {
-      main.replaceChildren(
-        el("h1", {}, ["Dieser Freigabelink ist nicht verfügbar"])
-      );
+      replace(main, [
+        el("h1", {}, ["Dieser Freigabelink ist nicht verfügbar"]),
+        el("p", { class: "lede" }, [
+          "Der Link ist ungültig, abgelaufen oder wurde widerrufen. Freigaben gelten sieben Tage."
+        ])
+      ]);
       return;
     }
-    main.replaceChildren(
+    replace(main, [
       errorBanner(explain(error), () => {
-        main.replaceChildren(loadingLine("Freigabe wird geprüft …"));
+        replace(main, [loadingLine("Freigabe wird geprüft …")]);
         load(main, token);
       })
-    );
+    ]);
   }
 }
 function renderIdea(token, idea) {
