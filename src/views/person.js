@@ -207,11 +207,15 @@ export function renderPerson(outlet, initial, personId) {
         gifts: workspace.gifts,
         occasion
       })
-      list.replaceChildren(
+
+list.replaceChildren(
         ...entries.map((entry) =>
           el('article', { class: 'suggestion card' }, [
             el('h3', {}, [entry.title]),
             el('p', {}, [entry.description]),
+            entry.reason
+              ? el('p', { class: 'meta suggestion-reason' }, [entry.reason])
+              : null,
             button('Idee übernehmen', {
               class: 'btn btn-secondary',
               onClick: () =>
@@ -226,6 +230,7 @@ export function renderPerson(outlet, initial, personId) {
           ])
         )
       )
+          
       if (!entries.length)
         list.append(el('p', { class: 'meta' }, ['Keine weiteren Vorschläge.']))
     }
